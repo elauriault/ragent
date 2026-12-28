@@ -84,7 +84,7 @@ fn offers_the_tools_of_the_configured_servers_to_the_model() {
     assert_eq!(add["function"]["parameters"]["required"], json!(["a", "b"]));
     let instructions = body["messages"][0]["content"].as_str().unwrap();
     assert!(instructions.starts_with(SYSTEM_PROMPT.trim_end()));
-    assert!(instructions.ends_with(TOOLS_PROMPT.trim_end()));
+    assert!(instructions.contains(TOOLS_PROMPT.trim_end()));
 }
 
 #[test]

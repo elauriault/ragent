@@ -7,6 +7,7 @@ use std::time::Duration;
 use serde_json::{Map, Value};
 
 use crate::chat::{self, ChatError, FunctionCall, Message, Reply};
+use crate::clock;
 use crate::config::Config;
 use crate::mcp::ToolBox;
 
@@ -79,6 +80,10 @@ impl<A: Approver> Agent<A> {
             instructions.push_str("\n\n");
             instructions.push_str(TOOLS_PROMPT.trim_end());
         }
+        instructions.push_str(&format!(
+            "\n\nThis conversation started on {}. Your training data is older than that.",
+            clock::now()
+        ));
         Self {
             config,
             timeout,

@@ -1,5 +1,6 @@
 use std::fs;
 use std::path::Path;
+use std::process::Command;
 
 use serde_json::json;
 
@@ -31,12 +32,19 @@ fn sends_the_model_system_prompt_and_question_to_the_chat_endpoint() {
 
     let request = server.request();
     assert_eq!(request.request_line, "POST /v1/chat/completions HTTP/1.1");
+    let instructions = &request.body["messages"][0]["content"];
+    assert!(
+        instructions
+            .as_str()
+            .unwrap()
+            .starts_with(SYSTEM_PROMPT.trim_end())
+    );
     assert_eq!(
         request.body,
         json!({
             "model": "test-model",
             "messages": [
-                {"role": "system", "content": SYSTEM_PROMPT.trim_end()},
+                {"role": "system", "content": instructions},
                 {"role": "user", "content": "What is BGP?"}
             ]
         })
@@ -208,11 +216,11 @@ fn sends_the_whole_conversation_with_each_reply() {
 
     assert!(output.status.success());
     assert_eq!(stdout(&output), "A routing protocol.\nPort 179.\n");
-    server.request();
+    let instructions = &server.request().body["messages"][0]["content"];
     assert_eq!(
         server.request().body["messages"],
         json!([
-            {"role": "system", "content": SYSTEM_PROMPT.trim_end()},
+            {"role": "system", "content": instructions},
             {"role": "user", "content": "What is BGP?"},
             {"role": "assistant", "content": "A routing protocol."},
             {"role": "user", "content": "Which port?"}
@@ -253,4 +261,21 @@ fn keeps_the_conversation_going_after_a_failed_reply() {
     let messages = &server.request().body["messages"];
     assert_eq!(messages.as_array().unwrap().len(), 4);
     assert_eq!(messages[3]["content"], "Which port, please?");
+}
+
+#[test]
+fn tells_the_model_when_the_conversation_started() {
+    let server = MockServer::replying("200 OK", ANSWER);
+    let today = Command::new("date")
+        .args(["-u", "+%A %Y-%m-%d"])
+        .env("LC_ALL", "C")
+        .output()
+        .unwrap();
+
+    ask(&server);
+
+    let body = server.request().body;
+    let instructions = body["messages"][0]["content"].as_str().unwrap();
+    let expected = format!("This conversation started on {}", stdout(&today).trim());
+    assert!(instructions.contains(&expected), "{instructions}");
 }
