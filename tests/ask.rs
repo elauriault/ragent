@@ -7,6 +7,7 @@ use std::process::{Command, Output};
 use serde_json::json;
 use support::MockServer;
 
+const SYSTEM_PROMPT: &str = include_str!("../prompts/system.md");
 const ANSWER: &str =
     r#"{"choices":[{"message":{"role":"assistant","content":"A routing protocol."}}]}"#;
 
@@ -67,7 +68,7 @@ fn prints_the_answer_to_the_question() {
 }
 
 #[test]
-fn sends_the_question_and_model_to_the_chat_endpoint() {
+fn sends_the_model_system_prompt_and_question_to_the_chat_endpoint() {
     let server = MockServer::replying("200 OK", ANSWER);
 
     ask(&server);
@@ -78,7 +79,10 @@ fn sends_the_question_and_model_to_the_chat_endpoint() {
         request.body,
         json!({
             "model": "test-model",
-            "messages": [{"role": "user", "content": "What is BGP?"}]
+            "messages": [
+                {"role": "system", "content": SYSTEM_PROMPT.trim_end()},
+                {"role": "user", "content": "What is BGP?"}
+            ]
         })
     );
     assert_eq!(request.authorization, None);

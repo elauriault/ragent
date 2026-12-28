@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::Config;
 
+const SYSTEM_PROMPT: &str = include_str!("../prompts/system.md");
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_ERROR_BODY_CHARS: usize = 500;
 
@@ -48,7 +49,7 @@ impl From<reqwest::Error> for ChatError {
 #[derive(Serialize)]
 struct ChatRequest<'a> {
     model: &'a str,
-    messages: [Message<'a>; 1],
+    messages: [Message<'a>; 2],
 }
 
 #[derive(Serialize)]
@@ -82,10 +83,16 @@ pub async fn ask(config: &Config, question: &str, timeout: Duration) -> Result<S
     let url = format!("{}/chat/completions", config.base_url.trim_end_matches('/'));
     let mut request = client.post(url).json(&ChatRequest {
         model: &config.model,
-        messages: [Message {
-            role: "user",
-            content: question,
-        }],
+        messages: [
+            Message {
+                role: "system",
+                content: SYSTEM_PROMPT.trim_end(),
+            },
+            Message {
+                role: "user",
+                content: question,
+            },
+        ],
     });
     if let Some(api_key) = &config.api_key {
         request = request.bearer_auth(api_key);
