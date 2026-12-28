@@ -288,6 +288,7 @@ fn ignores_blank_replies() {
 
     assert!(output.status.success());
     assert_eq!(stdout(&output), "A routing protocol.\n");
+    assert_eq!(String::from_utf8_lossy(&output.stderr), "");
 }
 
 #[test]
