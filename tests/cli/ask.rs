@@ -46,7 +46,9 @@ fn sends_the_model_system_prompt_and_question_to_the_chat_endpoint() {
             "messages": [
                 {"role": "system", "content": instructions},
                 {"role": "user", "content": "What is BGP?"}
-            ]
+            ],
+            "stream": true,
+            "stream_options": {"include_usage": true}
         })
     );
     assert_eq!(request.authorization, None);
@@ -97,6 +99,31 @@ fn reports_a_reply_without_an_answer() {
         let server = MockServer::replying("200 OK", body);
 
         assert_fails_with(&ask(&server), "no answer");
+    }
+}
+
+#[test]
+fn accepts_a_reply_from_a_server_that_does_not_stream() {
+    let server = MockServer::replying_exactly(vec![("200 OK", ANSWER.to_string())]);
+
+    assert_eq!(stdout(&ask(&server)), "A routing protocol.\n");
+}
+
+#[test]
+fn reports_a_stream_that_stops_or_fails_halfway() {
+    let start = r#"data: {"choices":[{"delta":{"content":"A rou"}}]}"#;
+    for (rest, expected) in [
+        ("", "the reply ended early"),
+        (
+            r#"data: {"error":{"message":"out of memory"}}"#,
+            "out of memory",
+        ),
+        ("data: {", "not a valid chat completion"),
+    ] {
+        let body = format!("{start}\n\n{rest}\n\n");
+        let server = MockServer::replying_exactly(vec![("200 OK", body)]);
+
+        assert_fails_with(&ask(&server), expected);
     }
 }
 

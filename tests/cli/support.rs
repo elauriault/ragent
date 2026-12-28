@@ -7,6 +7,8 @@ use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::Duration;
 
+use serde_json::{Value, json};
+
 pub const SYSTEM_PROMPT: &str = include_str!("../../prompts/system.md");
 pub const TOOLS_PROMPT: &str = include_str!("../../prompts/tools.md");
 pub const ANSWER: &str =
@@ -96,6 +98,7 @@ pub struct RecordedRequest {
 }
 
 /// A local HTTP server that sends its replies in order and records each request.
+/// It streams every chat completion, as the program asks, unless told otherwise.
 pub struct MockServer {
     pub base_url: String,
     requests: Receiver<RecordedRequest>,
@@ -107,6 +110,14 @@ impl MockServer {
     }
 
     pub fn replying_in_turn(replies: Vec<(&'static str, String)>) -> Self {
+        let replies = replies
+            .into_iter()
+            .map(|(status, body)| (status, stream(&body).unwrap_or(body)))
+            .collect();
+        Self::replying_exactly(replies)
+    }
+
+    pub fn replying_exactly(replies: Vec<(&'static str, String)>) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
         let (sender, requests) = mpsc::channel();
@@ -138,9 +149,14 @@ impl MockServer {
                 reader.read_exact(&mut request_body).unwrap();
 
                 let length = body.len();
+                let content_type = if body.starts_with("data:") {
+                    "text/event-stream; charset=utf-8"
+                } else {
+                    "application/json"
+                };
                 write!(
                 reader.get_mut(),
-                "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {length}\r\nconnection: close\r\n\r\n{body}"
+                "HTTP/1.1 {status}\r\ncontent-type: {content_type}\r\ncontent-length: {length}\r\nconnection: close\r\n\r\n{body}"
             )
             .unwrap();
 
@@ -162,4 +178,51 @@ impl MockServer {
             .recv_timeout(Duration::from_secs(5))
             .expect("the program should have sent a request")
     }
+}
+
+/// Cuts a chat completion into small pieces, or returns `None` if the body is something else.
+fn stream(body: &str) -> Option<String> {
+    let body: Value = serde_json::from_str(body).ok()?;
+    let choices = body["choices"].as_array()?;
+    let mut deltas = Vec::new();
+    if let Some(choice) = choices.first() {
+        let message = &choice["message"];
+        deltas.push(json!({"role": "assistant", "content": null}));
+        for field in ["reasoning_content", "content"] {
+            for piece in pieces(&message[field]) {
+                deltas.push(json!({field: piece}));
+            }
+        }
+        for (index, call) in message["tool_calls"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .enumerate()
+        {
+            let mut start = call.clone();
+            start["index"] = json!(index);
+            start["function"]["arguments"] = json!("");
+            deltas.push(json!({"tool_calls": [start]}));
+            for piece in pieces(&call["function"]["arguments"]) {
+                let function = json!({"arguments": piece});
+                deltas.push(json!({"tool_calls": [{"index": index, "function": function}]}));
+            }
+        }
+    }
+    let mut events: Vec<Value> = deltas
+        .into_iter()
+        .map(|delta| json!({"choices": [{"index": 0, "delta": delta}]}))
+        .collect();
+    events.push(json!({"choices": [], "usage": body["usage"]}));
+    let mut text: String = events
+        .iter()
+        .map(|event| format!("data: {event}\n\n"))
+        .collect();
+    text.push_str("data: [DONE]\n\n");
+    Some(text)
+}
+
+fn pieces(text: &Value) -> Vec<String> {
+    let characters: Vec<char> = text.as_str().unwrap_or_default().chars().collect();
+    characters.chunks(3).map(String::from_iter).collect()
 }

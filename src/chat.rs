@@ -1,11 +1,13 @@
 use std::time::Duration;
 
+use reqwest::header::CONTENT_TYPE;
 use reqwest::{Client, StatusCode};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use thiserror::Error;
 
 use crate::config::Config;
+use crate::stream::{self, StreamError};
 use crate::trace::Trace;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -19,6 +21,8 @@ pub enum ChatError {
     Status { status: StatusCode, body: String },
     #[error("the reply is not a valid chat completion")]
     InvalidReply(#[source] serde_json::Error),
+    #[error(transparent)]
+    Stream(#[from] StreamError),
     #[error("the reply contains no answer")]
     NoAnswer,
 }
@@ -95,6 +99,13 @@ struct ChatRequest<'a> {
     messages: &'a [Message],
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
     tools: &'a [ToolDefinition],
+    stream: bool,
+    stream_options: StreamOptions,
+}
+
+#[derive(Serialize)]
+struct StreamOptions {
+    include_usage: bool,
 }
 
 #[derive(Deserialize)]
@@ -139,6 +150,10 @@ pub async fn complete(
         model: &config.model,
         messages,
         tools,
+        stream: true,
+        stream_options: StreamOptions {
+            include_usage: true,
+        },
     };
     trace.request(&url, &body);
     let mut request = client.post(url).json(&body);
@@ -148,7 +163,20 @@ pub async fn complete(
 
     let response = request.send().await?;
     let status = response.status();
-    let body = response.text().await?;
+    let streamed = response
+        .headers()
+        .get(CONTENT_TYPE)
+        .is_some_and(|kind| kind.as_bytes().starts_with(b"text/event-stream"));
+    let mut body = response.text().await?;
+    if streamed && status.is_success() {
+        match stream::assemble(&body) {
+            Ok(reply) => body = reply.to_string(),
+            Err(error) => {
+                trace.reply(status, &body);
+                return Err(error.into());
+            }
+        }
+    }
     trace.reply(status, &body);
     if !status.is_success() {
         return Err(ChatError::Status {

@@ -3,6 +3,7 @@ mod chat;
 mod clock;
 mod config;
 mod mcp;
+mod stream;
 mod terminal;
 mod trace;
 

@@ -119,6 +119,19 @@ fn shows_the_whole_context_every_time_when_doubly_verbose() {
 }
 
 #[test]
+fn shows_what_arrived_of_a_broken_stream() {
+    let piece = r#"data: {"choices":[{"delta":{"content":"A rou"}}]}"#;
+    for flag in ["-v", "-vv"] {
+        let server = MockServer::replying_exactly(vec![("200 OK", piece.to_string())]);
+
+        let output = ask_verbosely(&[flag, "What is BGP?"], &server, "");
+
+        assert!(stderr(&output).contains("reply 1: 200 OK"));
+        assert!(stderr(&output).contains("A rou"));
+    }
+}
+
+#[test]
 fn shows_how_many_tokens_the_context_takes() {
     let body = r#"{"choices":[{"message":{"content":"Hi"}}],"usage":{"prompt_tokens":1760,"completion_tokens":65}}"#;
     let server = MockServer::replying("200 OK", body);

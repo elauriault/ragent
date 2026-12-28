@@ -83,7 +83,12 @@ impl Trace {
         let text = match &json {
             Some(json) if self.verbosity == Verbosity::Raw => self.painter.json(json),
             Some(json) if status.is_success() => self.painter.entries(&tell_reply(json)),
-            _ => self.painter.entries(&[Entry::new(ERROR, "Error:", body)]),
+            _ if self.verbosity == Verbosity::Raw => {
+                self.painter.entries(&[Entry::new(ERROR, "Error:", body)])
+            }
+            _ => self
+                .painter
+                .entries(&[Entry::new(ERROR, "Error:", shorten(body))]),
         };
         let style = if status.is_success() { REPLY } else { ERROR };
         self.show(style, &title, &text);
