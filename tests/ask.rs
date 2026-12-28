@@ -1,8 +1,9 @@
 mod support;
 
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 
 use serde_json::json;
 use support::MockServer;
@@ -232,4 +233,79 @@ fn reports_an_unreadable_env_file() {
         &ragent_in(&directory, &["What is BGP?"], &[]),
         "cannot read .env",
     );
+}
+
+/// Asks "What is BGP?" and then sends `input` as if typed in the terminal.
+fn converse(server: &MockServer, input: &str) -> Output {
+    let mut program = Command::new(env!("CARGO_BIN_EXE_ragent"))
+        .arg("What is BGP?")
+        .env_clear()
+        .env("AGENT_BASE_URL", &server.base_url)
+        .env("AGENT_MODEL", "test-model")
+        .current_dir(env!("CARGO_TARGET_TMPDIR"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    program
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    program.wait_with_output().unwrap()
+}
+
+const SECOND_ANSWER: &str =
+    r#"{"choices":[{"message":{"role":"assistant","content":"Port 179."}}]}"#;
+
+#[test]
+fn sends_the_whole_conversation_with_each_reply() {
+    let server = MockServer::replying_in_turn(vec![("200 OK", ANSWER), ("200 OK", SECOND_ANSWER)]);
+
+    let output = converse(&server, "Which port?\n");
+
+    assert!(output.status.success());
+    assert_eq!(stdout(&output), "A routing protocol.\nPort 179.\n");
+    server.request();
+    assert_eq!(
+        server.request().body["messages"],
+        json!([
+            {"role": "system", "content": SYSTEM_PROMPT.trim_end()},
+            {"role": "user", "content": "What is BGP?"},
+            {"role": "assistant", "content": "A routing protocol."},
+            {"role": "user", "content": "Which port?"}
+        ])
+    );
+}
+
+#[test]
+fn ignores_blank_replies() {
+    let server = MockServer::replying("200 OK", ANSWER);
+
+    let output = converse(&server, "\n   \n");
+
+    assert!(output.status.success());
+    assert_eq!(stdout(&output), "A routing protocol.\n");
+}
+
+#[test]
+fn keeps_the_conversation_going_after_a_failed_reply() {
+    let server = MockServer::replying_in_turn(vec![
+        ("200 OK", ANSWER),
+        ("503 Service Unavailable", "busy"),
+        ("200 OK", SECOND_ANSWER),
+    ]);
+
+    let output = converse(&server, "Which port?\nWhich port, please?\n");
+
+    assert!(output.status.success());
+    assert_eq!(stdout(&output), "A routing protocol.\nPort 179.\n");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("503 Service Unavailable"));
+    server.request();
+    server.request();
+    let messages = &server.request().body["messages"];
+    assert_eq!(messages.as_array().unwrap().len(), 4);
+    assert_eq!(messages[3]["content"], "Which port, please?");
 }

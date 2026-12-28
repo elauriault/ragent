@@ -26,4 +26,8 @@ cp .env.example .env
 cargo run -- "What is BGP?"
 ```
 
-The answer goes to standard output. Errors go to standard error, with a non-zero exit code.
+You can then reply to continue the conversation. Press Ctrl+D to end it. In a script, add `< /dev/null` to get one answer and exit.
+
+The instructions given to the model are in [prompts/system.md](prompts/system.md). Rebuild after changing them.
+
+Answers go to standard output. Errors go to standard error. If the first question fails, the exit code is non-zero; a later failure is reported and you can try again.

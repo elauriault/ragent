@@ -47,15 +47,23 @@ impl From<reqwest::Error> for ChatError {
 }
 
 #[derive(Serialize)]
-struct ChatRequest<'a> {
-    model: &'a str,
-    messages: [Message<'a>; 2],
+#[serde(rename_all = "lowercase")]
+enum Role {
+    System,
+    User,
+    Assistant,
 }
 
 #[derive(Serialize)]
-struct Message<'a> {
-    role: &'a str,
-    content: &'a str,
+struct Message {
+    role: Role,
+    content: String,
+}
+
+#[derive(Serialize)]
+struct ChatRequest<'a> {
+    model: &'a str,
+    messages: &'a [Message],
 }
 
 #[derive(Deserialize)]
@@ -73,8 +81,52 @@ struct ReplyMessage {
     content: Option<String>,
 }
 
-/// Sends one question to the model and returns its answer.
-pub async fn ask(config: &Config, question: &str, timeout: Duration) -> Result<String, ChatError> {
+/// A conversation with the model. The API is stateless, so every request carries all of it.
+pub struct Conversation {
+    config: Config,
+    timeout: Duration,
+    messages: Vec<Message>,
+}
+
+impl Conversation {
+    pub fn new(config: Config, timeout: Duration) -> Self {
+        Self {
+            config,
+            timeout,
+            messages: vec![Message {
+                role: Role::System,
+                content: SYSTEM_PROMPT.trim_end().to_string(),
+            }],
+        }
+    }
+
+    /// Sends a message and returns the answer. A message that fails is not kept.
+    pub async fn say(&mut self, message: String) -> Result<String, ChatError> {
+        self.messages.push(Message {
+            role: Role::User,
+            content: message,
+        });
+        match complete(&self.config, &self.messages, self.timeout).await {
+            Ok(answer) => {
+                self.messages.push(Message {
+                    role: Role::Assistant,
+                    content: answer.clone(),
+                });
+                Ok(answer)
+            }
+            Err(error) => {
+                self.messages.pop();
+                Err(error)
+            }
+        }
+    }
+}
+
+async fn complete(
+    config: &Config,
+    messages: &[Message],
+    timeout: Duration,
+) -> Result<String, ChatError> {
     let client = Client::builder()
         .connect_timeout(CONNECT_TIMEOUT)
         .timeout(timeout)
@@ -83,16 +135,7 @@ pub async fn ask(config: &Config, question: &str, timeout: Duration) -> Result<S
     let url = format!("{}/chat/completions", config.base_url.trim_end_matches('/'));
     let mut request = client.post(url).json(&ChatRequest {
         model: &config.model,
-        messages: [
-            Message {
-                role: "system",
-                content: SYSTEM_PROMPT.trim_end(),
-            },
-            Message {
-                role: "user",
-                content: question,
-            },
-        ],
+        messages,
     });
     if let Some(api_key) = &config.api_key {
         request = request.bearer_auth(api_key);
@@ -133,7 +176,9 @@ mod tests {
             api_key: None,
         };
 
-        let result = ask(&config, "What is BGP?", Duration::from_millis(100)).await;
+        let result = Conversation::new(config, Duration::from_millis(100))
+            .say("What is BGP?".to_string())
+            .await;
 
         assert!(matches!(result, Err(ChatError::Http(error)) if error.is_timeout()));
     }

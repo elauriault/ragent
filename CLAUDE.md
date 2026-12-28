@@ -15,9 +15,10 @@ An AI agent written in Rust. It sends a prompt to an LLM, lets the model call to
 Do these in order. Do not start a step until I confirm the previous one.
 
 1. Send one prompt to the endpoint and print the reply.
-2. Add the sandboxed Python tool.
-3. Loop: send tool results back until the model gives a final answer.
-4. Add reflection on the results of its actions.
+2. Hold a conversation: a system prompt, and replies that carry the earlier messages.
+3. Add the sandboxed Python tool.
+4. Loop: send tool results back until the model gives a final answer.
+5. Add reflection on the results of its actions.
 
 ## Working rules
 
