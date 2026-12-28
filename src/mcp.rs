@@ -2,8 +2,7 @@
 //! supporting remote servers means adding a transport there.
 
 use std::collections::{BTreeMap, HashMap};
-use std::error::Error;
-use std::fmt;
+use std::error::Error as StdError;
 use std::fs::{self, File};
 use std::io;
 use std::time::Duration;
@@ -18,6 +17,7 @@ use rmcp::service::{
 use rmcp::transport::{IntoTransport, TokioChildProcess};
 use serde::Deserialize;
 use serde_json::{Map, Value};
+use thiserror::Error;
 use tokio::process::Command;
 use tokio::time;
 
@@ -31,49 +31,26 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_RESULT_CHARS: usize = 20_000;
 const MAX_TOOL_NAME_CHARS: usize = 64;
 
-#[derive(Debug)]
+type Cause = Box<dyn StdError + Send + Sync>;
+
+#[derive(Debug, Error)]
 pub enum McpError {
-    Unreadable(io::Error),
-    InvalidConfig(serde_json::Error),
-    RemoteServer {
-        server: String,
-        url: String,
-    },
+    #[error("cannot read {CONFIG_FILE}")]
+    Unreadable(#[source] io::Error),
+    #[error("{CONFIG_FILE} is not valid")]
+    InvalidConfig(#[source] serde_json::Error),
+    #[error("cannot use MCP server {server:?} at {url}: remote servers are not supported yet")]
+    RemoteServer { server: String, url: String },
+    #[error("cannot start MCP server {server:?} (see {LOG_FILE})")]
     Connection {
         server: String,
-        cause: Box<dyn Error>,
+        #[source]
+        cause: Cause,
     },
+    #[error("two MCP tools are both named {0}")]
     DuplicateTool(String),
-    Log(io::Error),
-}
-
-impl fmt::Display for McpError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Unreadable(_) => write!(f, "cannot read {CONFIG_FILE}"),
-            Self::InvalidConfig(_) => write!(f, "{CONFIG_FILE} is not valid"),
-            Self::RemoteServer { server, url } => write!(
-                f,
-                "cannot use MCP server {server:?} at {url}: remote servers are not supported yet"
-            ),
-            Self::Connection { server, .. } => {
-                write!(f, "cannot start MCP server {server:?} (see {LOG_FILE})")
-            }
-            Self::Log(_) => write!(f, "cannot write {LOG_FILE}"),
-            Self::DuplicateTool(name) => write!(f, "two MCP tools are both named {name}"),
-        }
-    }
-}
-
-impl Error for McpError {
-    fn source(&self) -> Option<&(dyn Error + 'static)> {
-        match self {
-            Self::Unreadable(error) | Self::Log(error) => Some(error),
-            Self::InvalidConfig(error) => Some(error),
-            Self::Connection { cause, .. } => Some(cause.as_ref()),
-            Self::RemoteServer { .. } | Self::DuplicateTool(_) => None,
-        }
-    }
+    #[error("cannot write {LOG_FILE}")]
+    Log(#[source] io::Error),
 }
 
 #[derive(Default, Deserialize)]
@@ -237,7 +214,7 @@ async fn connect(server: &str, config: ServerConfig, log: &File) -> Result<Conne
 async fn handshake<T, E, A>(transport: T) -> Result<Connection, ClientInitializeError>
 where
     T: IntoTransport<RoleClient, E, A>,
-    E: Error + Send + Sync + 'static,
+    E: StdError + Send + Sync + 'static,
 {
     ClientConfig::new(
         ClientCapabilities::default(),
@@ -253,10 +230,10 @@ where
     .await
 }
 
-async fn within<T, E: Error + 'static>(
+async fn within<T, E: StdError + Send + Sync + 'static>(
     timeout: Duration,
     work: impl Future<Output = Result<T, E>>,
-) -> Result<T, Box<dyn Error>> {
+) -> Result<T, Cause> {
     match time::timeout(timeout, work).await {
         Ok(result) => Ok(result?),
         Err(_) => Err(format!("no reply after {} seconds", timeout.as_secs_f32()).into()),

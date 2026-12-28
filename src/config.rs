@@ -1,9 +1,9 @@
 use std::collections::HashMap;
 use std::env;
-use std::error::Error;
-use std::fmt;
 use std::fs;
 use std::io;
+
+use thiserror::Error;
 
 const ENV_FILE: &str = ".env";
 
@@ -13,35 +13,15 @@ pub struct Config {
     pub api_key: Option<String>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Error)]
 pub enum ConfigError {
+    #[error("{0} is not set in the environment or in {ENV_FILE}")]
     Missing(&'static str),
-    Unreadable(io::Error),
+    #[error("cannot read {ENV_FILE}")]
+    Unreadable(#[source] io::Error),
     // Holds only the line number: the line itself may contain the API key.
+    #[error("{ENV_FILE} line {0} is not in the form NAME=value")]
     MalformedLine(usize),
-}
-
-impl fmt::Display for ConfigError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Missing(name) => {
-                write!(f, "{name} is not set in the environment or in {ENV_FILE}")
-            }
-            Self::Unreadable(_) => write!(f, "cannot read {ENV_FILE}"),
-            Self::MalformedLine(number) => {
-                write!(f, "{ENV_FILE} line {number} is not in the form NAME=value")
-            }
-        }
-    }
-}
-
-impl Error for ConfigError {
-    fn source(&self) -> Option<&(dyn Error + 'static)> {
-        match self {
-            Self::Unreadable(error) => Some(error),
-            Self::Missing(_) | Self::MalformedLine(_) => None,
-        }
-    }
 }
 
 impl Config {

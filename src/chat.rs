@@ -1,10 +1,9 @@
-use std::error::Error;
-use std::fmt;
 use std::time::Duration;
 
 use reqwest::{Client, StatusCode};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use thiserror::Error;
 
 use crate::config::Config;
 use crate::trace::Trace;
@@ -12,39 +11,16 @@ use crate::trace::Trace;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_ERROR_BODY_CHARS: usize = 500;
 
-#[derive(Debug)]
+#[derive(Debug, Error)]
 pub enum ChatError {
-    Http(reqwest::Error),
+    #[error("the request to the model failed")]
+    Http(#[from] reqwest::Error),
+    #[error("the server replied {status}: {body}")]
     Status { status: StatusCode, body: String },
-    InvalidReply(serde_json::Error),
+    #[error("the reply is not a valid chat completion")]
+    InvalidReply(#[source] serde_json::Error),
+    #[error("the reply contains no answer")]
     NoAnswer,
-}
-
-impl fmt::Display for ChatError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Http(_) => write!(f, "the request to the model failed"),
-            Self::Status { status, body } => write!(f, "the server replied {status}: {body}"),
-            Self::InvalidReply(_) => write!(f, "the reply is not a valid chat completion"),
-            Self::NoAnswer => write!(f, "the reply contains no answer"),
-        }
-    }
-}
-
-impl Error for ChatError {
-    fn source(&self) -> Option<&(dyn Error + 'static)> {
-        match self {
-            Self::Http(error) => Some(error),
-            Self::InvalidReply(error) => Some(error),
-            Self::Status { .. } | Self::NoAnswer => None,
-        }
-    }
-}
-
-impl From<reqwest::Error> for ChatError {
-    fn from(error: reqwest::Error) -> Self {
-        Self::Http(error)
-    }
 }
 
 #[derive(Serialize)]

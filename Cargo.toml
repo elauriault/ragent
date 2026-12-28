@@ -8,6 +8,7 @@ reqwest = { version = "0.13.5", features = ["json"] }
 rmcp = { version = "3.17.1", default-features = false, features = ["client", "transport-child-process", "base64"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
+thiserror = "2.0.27"
 tokio = { version = "1.55.1", features = ["macros", "rt", "time"] }
 
 [dev-dependencies]

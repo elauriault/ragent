@@ -1,10 +1,9 @@
 use std::collections::HashSet;
-use std::error::Error;
-use std::fmt;
 use std::io;
 use std::time::Duration;
 
 use serde_json::{Map, Value};
+use thiserror::Error;
 
 use crate::chat::{self, ChatError, FunctionCall, Message, Reply};
 use crate::clock;
@@ -17,41 +16,16 @@ const TOOLS_PROMPT: &str = include_str!("../prompts/tools.md");
 const MAX_STEPS: usize = 10;
 const DECLINED: &str = "The user declined this call, so it was not run.";
 
-#[derive(Debug)]
+#[derive(Debug, Error)]
 pub enum AgentError {
-    Chat(ChatError),
-    Approval(io::Error),
+    #[error(transparent)]
+    Chat(#[from] ChatError),
+    #[error("cannot ask for approval")]
+    Approval(#[source] io::Error),
+    #[error("stopped: the model repeated the same call to {0}")]
     RepeatedCall(String),
+    #[error("stopped: no answer after {MAX_STEPS} steps")]
     TooManySteps,
-}
-
-impl fmt::Display for AgentError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Chat(error) => error.fmt(f),
-            Self::Approval(_) => write!(f, "cannot ask for approval"),
-            Self::RepeatedCall(name) => {
-                write!(f, "stopped: the model repeated the same call to {name}")
-            }
-            Self::TooManySteps => write!(f, "stopped: no answer after {MAX_STEPS} steps"),
-        }
-    }
-}
-
-impl Error for AgentError {
-    fn source(&self) -> Option<&(dyn Error + 'static)> {
-        match self {
-            Self::Chat(error) => error.source(),
-            Self::Approval(error) => Some(error),
-            Self::RepeatedCall(_) | Self::TooManySteps => None,
-        }
-    }
-}
-
-impl From<ChatError> for AgentError {
-    fn from(error: ChatError) -> Self {
-        Self::Chat(error)
-    }
 }
 
 /// A tool call the model wants to make, as presented to the user.
