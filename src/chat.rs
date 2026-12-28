@@ -183,7 +183,10 @@ pub async fn complete(
         .next()
         .ok_or(ChatError::NoAnswer)?
         .message;
-    let content = message.content.filter(|content| !content.trim().is_empty());
+    let content = message
+        .content
+        .map(|content| content.trim().to_string())
+        .filter(|content| !content.is_empty());
     match message.tool_calls {
         Some(calls) if !calls.is_empty() => Ok(Reply::ToolCalls {
             comment: content,

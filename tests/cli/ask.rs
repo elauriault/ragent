@@ -16,6 +16,14 @@ fn prints_the_answer_to_the_question() {
 }
 
 #[test]
+fn trims_blank_lines_around_the_answer() {
+    let body = r#"{"choices":[{"message":{"content":"\n\nA routing\n\nprotocol.\n"}}]}"#;
+    let server = MockServer::replying("200 OK", body);
+
+    assert_eq!(stdout(&ask(&server)), "A routing\n\nprotocol.\n");
+}
+
+#[test]
 fn sends_the_model_system_prompt_and_question_to_the_chat_endpoint() {
     let server = MockServer::replying("200 OK", ANSWER);
 
