@@ -82,6 +82,12 @@ def final_answer(text):
     return found[-1].strip().strip("*").strip() if found else None
 
 
+def last_error(trace):
+    # Typed replies are not echoed here, so an error can share a line with the prompt.
+    found = re.findall(rf"^(?:{re.escape(PROMPT)})?error: (.*)$", trace, re.M)
+    return found[-1] if found else None
+
+
 def proposed_tool(screen):
     """The last one, because the model's own comment comes first and could contain another."""
     found = re.findall(r"^Tool call: (.*)$", screen, re.M)
@@ -145,13 +151,12 @@ def run(question, ragent, timeout, results):
         f"{trace}\n=== answer\n{output}"
     )
     answer = final_answer(output)
-    errors = re.findall(r"^error: (.*)$", trace, re.M)
     return {
         "task_id": question["task_id"],
         "correct": is_correct(answer, question["Final answer"]),
         "answer": answer,
         "truth": question["Final answer"],
-        "error": "timed out" if timed_out else errors[-1] if errors else None,
+        "error": "timed out" if timed_out else last_error(trace),
         "leak": bool(LEAK.search(trace)),
         "calls": calls,
         "seconds": round(time.monotonic() - started),

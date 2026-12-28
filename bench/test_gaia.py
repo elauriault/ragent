@@ -46,6 +46,15 @@ class Scoring(unittest.TestCase):
         self.assertIsNone(gaia.final_answer("It is 2."))
 
 
+class Errors(unittest.TestCase):
+    def test_finds_an_error_that_follows_an_approval_prompt(self):
+        trace = "Tool call: a\n{}\nAllow? [y/N] error: stopped: too many\n"
+
+        self.assertEqual(gaia.last_error(trace), "stopped: too many")
+        self.assertEqual(gaia.last_error("error: refused\n"), "refused")
+        self.assertIsNone(gaia.last_error('"content": "error: 404"\n'))
+
+
 class Conversation(unittest.TestCase):
     def converse(self, program, timeout):
         with tempfile.TemporaryDirectory() as directory:
