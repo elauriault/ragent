@@ -53,6 +53,8 @@ cargo run -- -v "What is BGP?"
 
 Long results are shortened. Use `-vv` to see every request and reply in full, as JSON. The headings show how the context grows, in messages and tokens.
 
+Both use colours in a terminal. Set `NO_COLOR=1` to turn them off.
+
 The API key is never shown, but your questions and the tool results are.
 
 ### Output

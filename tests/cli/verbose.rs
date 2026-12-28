@@ -77,6 +77,7 @@ fn tells_the_exchange_as_a_conversation() {
             rest = &rest[position.unwrap()..];
         }
         assert!(!stderr.contains("\"role\""));
+        assert!(!stderr.contains('\u{1b}'), "colours outside a terminal");
         assert!(!stderr.contains(SYSTEM_PROMPT.lines().next().unwrap()));
         assert_eq!(stdout(&output), "A routing protocol.\n");
     }
