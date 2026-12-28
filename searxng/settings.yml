@@ -1,0 +1,10 @@
+use_default_settings: true
+
+search:
+  # mcp-searxng needs JSON, which is off by default.
+  formats:
+    - html
+    - json
+
+server:
+  limiter: false

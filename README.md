@@ -43,6 +43,30 @@ What the servers log goes to `mcp.log`, which is replaced on each start.
 
 You are asked before every call, and only `y` or `yes` runs it. The servers themselves start without asking and run with your permissions, so only list servers you trust. `mcp.json` is ignored by Git because it can hold secrets.
 
+### Web search
+
+[searxng/](searxng/) runs [SearXNG](https://docs.searxng.org), a search engine that combines results from others, in Docker. It listens on this machine only, on port 8888. Create its secret once, then start it:
+
+```
+echo "SEARXNG_SECRET=$(openssl rand -hex 32)" > searxng/.env
+docker compose -f searxng/compose.yaml up -d
+```
+
+It starts again with Docker until you stop it with `docker compose -f searxng/compose.yaml down`. To let the model use it, add this server to `mcp.json` (it needs Node.js):
+
+```json
+"search": {
+  "command": "npx",
+  "args": ["-y", "mcp-searxng@2.15.0"],
+  "env": {
+    "SEARXNG_URL": "http://127.0.0.1:8888",
+    "SEARXNG_LITE_TOOLS": "true"
+  }
+}
+```
+
+`SEARXNG_LITE_TOOLS` shortens the tool descriptions, which are sent with every request.
+
 ### Seeing what the model sees
 
 Add `-v` to follow the exchange with the model: its reasoning, the tools it calls and what they return.

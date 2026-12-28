@@ -1,0 +1,16 @@
+services:
+  searxng:
+    image: searxng/searxng:2026.12.26-34c191342
+    container_name: ragent-searxng
+    restart: unless-stopped
+    # Local only: the request limiter is off, so do not expose this to a network.
+    ports:
+      - "127.0.0.1:8888:8080"
+    environment:
+      SEARXNG_SECRET: ${SEARXNG_SECRET:?create searxng/.env first, see the README}
+    volumes:
+      - ./settings.yml:/etc/searxng/settings.yml:ro
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
