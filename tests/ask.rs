@@ -1,5 +1,7 @@
 mod support;
 
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use serde_json::json;
@@ -9,13 +11,25 @@ const ANSWER: &str =
     r#"{"choices":[{"message":{"role":"assistant","content":"A routing protocol."}}]}"#;
 
 fn ragent(args: &[&str], env: &[(&str, &str)]) -> Output {
+    ragent_in(Path::new(env!("CARGO_TARGET_TMPDIR")), args, env)
+}
+
+fn ragent_in(directory: &Path, args: &[&str], env: &[(&str, &str)]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_ragent"))
         .args(args)
         .env_clear()
         .envs(env.iter().copied())
-        .current_dir(env!("CARGO_TARGET_TMPDIR"))
+        .current_dir(directory)
         .output()
         .unwrap()
+}
+
+/// Creates a directory holding only a `.env` file. The name must be unique per test.
+fn directory_with_env_file(name: &str, contents: &str) -> PathBuf {
+    let directory = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    fs::create_dir_all(&directory).unwrap();
+    fs::write(directory.join(".env"), contents).unwrap();
+    directory
 }
 
 fn ask(server: &MockServer) -> Output {
@@ -148,4 +162,70 @@ fn explains_usage_unless_given_exactly_one_question() {
     for args in [&[][..], &[""], &["What", "is", "BGP?"]] {
         assert_fails_with(&ragent(args, &[]), "usage: ragent");
     }
+}
+
+#[test]
+fn reads_settings_from_the_env_file() {
+    let server = MockServer::replying("200 OK", ANSWER);
+    let directory = directory_with_env_file(
+        "reads_settings",
+        &format!(
+            "# Model server\n\nAGENT_BASE_URL={}\nAGENT_MODEL = \"file-model\"\nAGENT_API_KEY='key=with=equals'\n",
+            server.base_url
+        ),
+    );
+
+    let output = ragent_in(&directory, &["What is BGP?"], &[]);
+
+    assert_eq!(stdout(&output), "A routing protocol.\n");
+    let request = server.request();
+    assert_eq!(request.body["model"], "file-model");
+    assert_eq!(
+        request.authorization.as_deref(),
+        Some("Bearer key=with=equals")
+    );
+}
+
+#[test]
+fn prefers_the_environment_over_the_env_file() {
+    let server = MockServer::replying("200 OK", ANSWER);
+    let directory = directory_with_env_file(
+        "prefers_environment",
+        &format!(
+            "AGENT_BASE_URL={}\nAGENT_MODEL=file-model\n",
+            server.base_url
+        ),
+    );
+
+    ragent_in(
+        &directory,
+        &["What is BGP?"],
+        &[("AGENT_MODEL", "environment-model")],
+    );
+
+    assert_eq!(server.request().body["model"], "environment-model");
+}
+
+#[test]
+fn locates_a_malformed_env_line_without_revealing_it() {
+    let directory = directory_with_env_file(
+        "malformed_line",
+        "AGENT_MODEL=test-model\nAGENT_API_KEY secret-key\n",
+    );
+
+    let output = ragent_in(&directory, &["What is BGP?"], &[]);
+
+    assert_fails_with(&output, ".env line 2");
+    assert!(!String::from_utf8_lossy(&output.stderr).contains("secret-key"));
+}
+
+#[test]
+fn reports_an_unreadable_env_file() {
+    let directory = Path::new(env!("CARGO_TARGET_TMPDIR")).join("unreadable");
+    fs::create_dir_all(directory.join(".env")).unwrap();
+
+    assert_fails_with(
+        &ragent_in(&directory, &["What is BGP?"], &[]),
+        "cannot read .env",
+    );
 }
