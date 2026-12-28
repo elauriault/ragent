@@ -1,0 +1,151 @@
+mod support;
+
+use std::process::{Command, Output};
+
+use serde_json::json;
+use support::MockServer;
+
+const ANSWER: &str =
+    r#"{"choices":[{"message":{"role":"assistant","content":"A routing protocol."}}]}"#;
+
+fn ragent(args: &[&str], env: &[(&str, &str)]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_ragent"))
+        .args(args)
+        .env_clear()
+        .envs(env.iter().copied())
+        .current_dir(env!("CARGO_TARGET_TMPDIR"))
+        .output()
+        .unwrap()
+}
+
+fn ask(server: &MockServer) -> Output {
+    ragent(
+        &["What is BGP?"],
+        &[
+            ("AGENT_BASE_URL", &server.base_url),
+            ("AGENT_MODEL", "test-model"),
+        ],
+    )
+}
+
+fn stdout(output: &Output) -> String {
+    String::from_utf8(output.stdout.clone()).unwrap()
+}
+
+fn assert_fails_with(output: &Output, expected: &str) {
+    let stderr = String::from_utf8(output.stderr.clone()).unwrap();
+    assert_eq!(output.status.code(), Some(1), "stderr: {stderr}");
+    assert!(
+        stderr.contains(expected),
+        "expected {expected:?} in: {stderr}"
+    );
+    assert_eq!(stdout(output), "");
+}
+
+#[test]
+fn prints_the_answer_to_the_question() {
+    let server = MockServer::replying("200 OK", ANSWER);
+
+    let output = ask(&server);
+
+    assert!(output.status.success());
+    assert_eq!(stdout(&output), "A routing protocol.\n");
+}
+
+#[test]
+fn sends_the_question_and_model_to_the_chat_endpoint() {
+    let server = MockServer::replying("200 OK", ANSWER);
+
+    ask(&server);
+
+    let request = server.request();
+    assert_eq!(request.request_line, "POST /v1/chat/completions HTTP/1.1");
+    assert_eq!(
+        request.body,
+        json!({
+            "model": "test-model",
+            "messages": [{"role": "user", "content": "What is BGP?"}]
+        })
+    );
+    assert_eq!(request.authorization, None);
+}
+
+#[test]
+fn sends_the_api_key_and_accepts_a_trailing_slash_in_the_url() {
+    let server = MockServer::replying("200 OK", ANSWER);
+
+    ragent(
+        &["What is BGP?"],
+        &[
+            ("AGENT_BASE_URL", &format!("{}/", server.base_url)),
+            ("AGENT_MODEL", "test-model"),
+            ("AGENT_API_KEY", "test-key"),
+        ],
+    );
+
+    let request = server.request();
+    assert_eq!(request.request_line, "POST /v1/chat/completions HTTP/1.1");
+    assert_eq!(request.authorization.as_deref(), Some("Bearer test-key"));
+}
+
+#[test]
+fn reports_the_status_and_message_of_a_server_error() {
+    let server = MockServer::replying("404 Not Found", r#"{"error":"unknown model"}"#);
+
+    let output = ask(&server);
+
+    assert_fails_with(&output, "404 Not Found");
+    assert_fails_with(&output, "unknown model");
+}
+
+#[test]
+fn reports_a_malformed_reply() {
+    let server = MockServer::replying("200 OK", "<html>not json</html>");
+
+    assert_fails_with(&ask(&server), "not a valid chat completion");
+}
+
+#[test]
+fn reports_a_reply_without_an_answer() {
+    for body in [
+        r#"{"choices":[]}"#,
+        r#"{"choices":[{"message":{"content":null}}]}"#,
+        r#"{"choices":[{"message":{"content":""}}]}"#,
+    ] {
+        let server = MockServer::replying("200 OK", body);
+
+        assert_fails_with(&ask(&server), "no answer");
+    }
+}
+
+#[test]
+fn reports_an_unreachable_server() {
+    let output = ragent(
+        &["What is BGP?"],
+        &[
+            ("AGENT_BASE_URL", "http://127.0.0.1:1/v1"),
+            ("AGENT_MODEL", "test-model"),
+        ],
+    );
+
+    assert_fails_with(&output, "Connection refused");
+}
+
+#[test]
+fn names_the_missing_setting() {
+    let url = ("AGENT_BASE_URL", "http://127.0.0.1:1/v1");
+
+    assert_fails_with(&ragent(&["What is BGP?"], &[]), "AGENT_BASE_URL");
+    assert_fails_with(&ragent(&["What is BGP?"], &[url]), "AGENT_MODEL");
+    assert_fails_with(
+        &ragent(&["What is BGP?"], &[url, ("AGENT_MODEL", "")]),
+        "AGENT_MODEL",
+    );
+}
+
+#[test]
+fn explains_usage_unless_given_exactly_one_question() {
+    for args in [&[][..], &[""], &["What", "is", "BGP?"]] {
+        assert_fails_with(&ragent(args, &[]), "usage: ragent");
+    }
+}
