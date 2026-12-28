@@ -1,7 +1,10 @@
 use std::path::Path;
 use std::process::Output;
 
+use serde_json::json;
+
 use crate::support::*;
+use crate::tools::directory_with_demo_server;
 
 fn ask_verbosely(args: &[&str], server: &MockServer, input: &str) -> Output {
     let directory = Path::new(env!("CARGO_TARGET_TMPDIR"));
@@ -10,7 +13,7 @@ fn ask_verbosely(args: &[&str], server: &MockServer, input: &str) -> Output {
 
 #[test]
 fn shows_the_request_and_the_raw_reply() {
-    for args in [["-v", "What is BGP?"], ["What is BGP?", "--verbose"]] {
+    for args in [["-vv", "What is BGP?"], ["What is BGP?", "-vv"]] {
         let server = MockServer::replying("200 OK", ANSWER);
 
         let output = ask_verbosely(&args, &server, "");
@@ -38,7 +41,49 @@ fn never_shows_the_api_key() {
 }
 
 #[test]
-fn shows_only_what_is_new_in_later_requests() {
+fn tells_the_exchange_as_a_conversation() {
+    for flag in ["-v", "--verbose"] {
+        let call = json!({"choices": [{"message": {
+            "content": null,
+            "reasoning_content": "I should add these.",
+            "tool_calls": [{"id": "call-0", "type": "function", "function": {
+                "name": "demo__add", "arguments": "{\"a\": 2, \"b\": 3}"
+            }}]
+        }}]});
+        let replies = vec![("200 OK", call.to_string()), ("200 OK", ANSWER.to_string())];
+        let server = MockServer::replying_in_turn(replies);
+        let directory = directory_with_demo_server(&format!("conversation{flag}"));
+
+        let output = converse_with(&[flag, "What is BGP?"], &directory, &server, "y\n");
+
+        let stderr = stderr(&output);
+        let mut rest = stderr.as_str();
+        for expected in [
+            "request 1: 2 messages",
+            "Tools: demo__add, demo__read_setting",
+            "You: What is BGP?",
+            "reply 1: 200 OK",
+            "Thinking: I should add these.",
+            "Model calls demo__add {\"a\": 2, \"b\": 3}",
+            "request 2: 4 messages, 2 new",
+            "Result of demo__add: 5",
+            "reply 2: 200 OK",
+        ] {
+            let position = rest.find(expected);
+            assert!(
+                position.is_some(),
+                "expected {expected:?} next in: {stderr}"
+            );
+            rest = &rest[position.unwrap()..];
+        }
+        assert!(!stderr.contains("\"role\""));
+        assert!(!stderr.contains(SYSTEM_PROMPT.lines().next().unwrap()));
+        assert_eq!(stdout(&output), "A routing protocol.\n");
+    }
+}
+
+#[test]
+fn keeps_the_conversation_readable_after_a_failure() {
     let answer = || ("200 OK", ANSWER.to_string());
     let failure = ("503 Service Unavailable", "busy".to_string());
     let server = MockServer::replying_in_turn(vec![answer(), failure, answer()]);
@@ -49,10 +94,9 @@ fn shows_only_what_is_new_in_later_requests() {
     let second = stderr.find("request 2").unwrap();
     let third = stderr.find("request 3").unwrap();
     assert!(!stderr[second..].contains("What is BGP?"));
-    assert!(stderr[second..third].contains("4 messages, 2 new"));
-    assert!(stderr[second..third].contains("\"content\": \"Which port?\""));
-    assert!(stderr[second..third].contains("busy"));
-    assert!(stderr[third..].contains("\"content\": \"Why?\""));
+    assert!(stderr[second..third].contains("You: Which port?"));
+    assert!(stderr[second..third].contains("Error: busy"));
+    assert!(stderr[third..].contains("You: Why?"));
 }
 
 #[test]

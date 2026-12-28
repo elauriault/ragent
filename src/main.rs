@@ -77,8 +77,8 @@ fn options_from_args() -> Result<Options, &'static str> {
     }
     let verbosity = match verbose {
         0 => Verbosity::Quiet,
-        1 => Verbosity::NewMessages,
-        _ => Verbosity::WholeContext,
+        1 => Verbosity::Conversation,
+        _ => Verbosity::Raw,
     };
     match questions.pop() {
         Some(question) if questions.is_empty() && !question.is_empty() => Ok(Options {

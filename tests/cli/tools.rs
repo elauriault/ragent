@@ -14,7 +14,7 @@ fn directory_with_servers(name: &str, servers: Value) -> PathBuf {
     directory
 }
 
-fn directory_with_demo_server(name: &str) -> PathBuf {
+pub fn directory_with_demo_server(name: &str) -> PathBuf {
     let demo_server = Path::new(env!("CARGO_BIN_EXE_ragent"))
         .with_file_name("examples")
         .join("demo_server");

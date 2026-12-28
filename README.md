@@ -45,13 +45,13 @@ You are asked before every call, and only `y` or `yes` runs it. The servers them
 
 ### Seeing what the model sees
 
-Add `-v` to see each request to the model and its raw reply:
+Add `-v` to follow the exchange with the model: its reasoning, the tools it calls and what they return.
 
 ```
 cargo run -- -v "What is BGP?"
 ```
 
-With `-v`, the first request is shown in full and later ones show only the new messages. With `-vv`, every request is shown in full, so you can watch the context grow. The headings give the number of messages and tokens either way.
+Long results are shortened. Use `-vv` to see every request and reply in full, as JSON. The headings show how the context grows, in messages and tokens.
 
 The API key is never shown, but your questions and the tool results are.
 
