@@ -49,6 +49,11 @@ fn stderr(output: &Output) -> String {
     String::from_utf8(output.stderr.clone()).unwrap()
 }
 
+/// What the servers wrote to their standard error. The demo server reports each tool it runs.
+fn server_log(directory: &Path) -> String {
+    fs::read_to_string(directory.join("mcp.log")).unwrap()
+}
+
 /// The results of the tool calls, as sent back to the model in its second request.
 fn tool_results(server: &MockServer) -> Vec<String> {
     server.request();
@@ -106,13 +111,16 @@ fn shows_the_tool_and_its_arguments_before_asking() {
     let call = calls(&[("demo__add", json!({"a": 2, "b": 3}))]);
     let server = MockServer::replying_in_turn(vec![call, answer()]);
 
-    let output = converse(&directory_with_demo_server("shows_call"), &server, "y\n");
+    let directory = directory_with_demo_server("shows_call");
+
+    let output = converse(&directory, &server, "y\n");
 
     let stderr = stderr(&output);
     let question = stderr.find("Allow?").unwrap();
     assert!(stderr[..question].contains("demo__add"));
     assert!(stderr[..question].contains("\"a\": 2"));
-    assert!(stderr.find("demo_server: running add").unwrap() > question);
+    assert!(server_log(&directory).contains("running add"));
+    assert!(!stderr.contains("running add"));
 }
 
 #[test]
@@ -126,10 +134,11 @@ fn does_not_run_a_call_without_a_clear_yes() {
         let call = calls(&[("demo__add", json!({"a": 2, "b": 3}))]);
         let server = MockServer::replying_in_turn(vec![call, answer()]);
 
-        let output = converse(&directory_with_demo_server(name), &server, input);
+        let directory = directory_with_demo_server(name);
+        converse(&directory, &server, input);
 
         assert!(
-            !stderr(&output).contains("running add"),
+            !server_log(&directory).contains("running add"),
             "ran for {input:?}"
         );
         assert!(tool_results(&server)[0].contains("declined"));
@@ -207,10 +216,12 @@ fn stops_when_the_model_repeats_a_call() {
     let call = calls(&[("demo__add", json!({"a": 2, "b": 3}))]);
     let server = MockServer::replying_in_turn(vec![call.clone(), call]);
 
-    let output = converse(&directory_with_demo_server("repeats"), &server, "y\ny\n");
+    let directory = directory_with_demo_server("repeats");
+
+    let output = converse(&directory, &server, "y\ny\n");
 
     assert_fails_with(&output, "repeated the same call to demo__add");
-    assert_eq!(stderr(&output).matches("running add").count(), 1);
+    assert_eq!(server_log(&directory).matches("running add").count(), 1);
 }
 
 #[test]

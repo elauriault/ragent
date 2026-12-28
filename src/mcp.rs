@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::error::Error;
 use std::fmt;
-use std::fs;
+use std::fs::{self, File};
 use std::io;
 use std::time::Duration;
 
@@ -24,6 +24,7 @@ use tokio::time;
 use crate::chat::{FunctionDefinition, ToolDefinition};
 
 const CONFIG_FILE: &str = "mcp.json";
+const LOG_FILE: &str = "mcp.log";
 // Generous, because launchers such as npx may download the server first.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(60);
 const CALL_TIMEOUT: Duration = Duration::from_secs(120);
@@ -43,6 +44,7 @@ pub enum McpError {
         cause: Box<dyn Error>,
     },
     DuplicateTool(String),
+    Log(io::Error),
 }
 
 impl fmt::Display for McpError {
@@ -54,7 +56,10 @@ impl fmt::Display for McpError {
                 f,
                 "cannot use MCP server {server:?} at {url}: remote servers are not supported yet"
             ),
-            Self::Connection { server, .. } => write!(f, "cannot start MCP server {server:?}"),
+            Self::Connection { server, .. } => {
+                write!(f, "cannot start MCP server {server:?} (see {LOG_FILE})")
+            }
+            Self::Log(_) => write!(f, "cannot write {LOG_FILE}"),
             Self::DuplicateTool(name) => write!(f, "two MCP tools are both named {name}"),
         }
     }
@@ -63,7 +68,7 @@ impl fmt::Display for McpError {
 impl Error for McpError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
-            Self::Unreadable(error) => Some(error),
+            Self::Unreadable(error) | Self::Log(error) => Some(error),
             Self::InvalidConfig(error) => Some(error),
             Self::Connection { cause, .. } => Some(cause.as_ref()),
             Self::RemoteServer { .. } | Self::DuplicateTool(_) => None,
@@ -115,8 +120,13 @@ impl ToolBox {
     /// Starts the servers listed in `mcp.json` in the current directory, if there is one.
     pub async fn open() -> Result<Self, McpError> {
         let mut toolbox = Self::default();
-        for (server, config) in read_config()?.mcp_servers {
-            let connection = connect(&server, config).await?;
+        let servers = read_config()?.mcp_servers;
+        if servers.is_empty() {
+            return Ok(toolbox);
+        }
+        let log = File::create(LOG_FILE).map_err(McpError::Log)?;
+        for (server, config) in servers {
+            let connection = connect(&server, config, &log).await?;
             toolbox.add(&server, connection).await?;
         }
         Ok(toolbox)
@@ -193,7 +203,7 @@ fn read_config() -> Result<ServersConfig, McpError> {
     }
 }
 
-async fn connect(server: &str, config: ServerConfig) -> Result<Connection, McpError> {
+async fn connect(server: &str, config: ServerConfig, log: &File) -> Result<Connection, McpError> {
     let failed = |cause| McpError::Connection {
         server: server.to_string(),
         cause,
@@ -206,7 +216,12 @@ async fn connect(server: &str, config: ServerConfig) -> Result<Connection, McpEr
                 // The model's key is no business of the servers, unless configured in `env`.
                 .env_remove("AGENT_API_KEY")
                 .envs(env);
-            let process = TokioChildProcess::new(command).map_err(|error| failed(error.into()))?;
+            // On the terminal, a server's log could bury or imitate an approval prompt.
+            let log = log.try_clone().map_err(McpError::Log)?;
+            let (process, _) = TokioChildProcess::builder(command)
+                .stderr(log)
+                .spawn()
+                .map_err(|error| failed(error.into()))?;
             within(CONNECT_TIMEOUT, handshake(process))
                 .await
                 .map_err(failed)

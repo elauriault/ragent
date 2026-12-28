@@ -39,6 +39,8 @@ cp mcp.example.json mcp.json
 cargo run -- "Use your tool to add 1234 and 5678"
 ```
 
+What the servers log goes to `mcp.log`, which is replaced on each start.
+
 You are asked before every call, and only `y` or `yes` runs it. The servers themselves start without asking and run with your permissions, so only list servers you trust. `mcp.json` is ignored by Git because it can hold secrets.
 
 ### Output
