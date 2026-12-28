@@ -16,7 +16,7 @@ use agent::Agent;
 use config::Config;
 use mcp::ToolBox;
 use terminal::Terminal;
-use trace::Trace;
+use trace::{Trace, Verbosity};
 
 // Generous, because a self-hosted model can take minutes on a long answer.
 const REPLY_TIMEOUT: Duration = Duration::from_secs(300);
@@ -40,7 +40,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
         REPLY_TIMEOUT,
         ToolBox::open().await?,
         Terminal,
-        Trace::new(options.debug),
+        Trace::new(options.verbosity),
     );
     let result = converse(&mut agent, options.question).await;
     agent.close().await;
@@ -62,20 +62,30 @@ async fn converse(agent: &mut Agent<Terminal>, question: String) -> Result<(), B
 
 struct Options {
     question: String,
-    debug: bool,
+    verbosity: Verbosity,
 }
 
 fn options_from_args() -> Result<Options, &'static str> {
-    let (flags, questions): (Vec<_>, Vec<_>) = env::args_os()
-        .skip(1)
-        .map(|arg| arg.to_string_lossy().into_owned())
-        .partition(|arg| arg == "-d" || arg == "--debug");
-    match questions.as_slice() {
-        [question] if !question.is_empty() => Ok(Options {
-            question: question.clone(),
-            debug: !flags.is_empty(),
+    let mut verbose = 0;
+    let mut questions = Vec::new();
+    for arg in env::args_os().skip(1) {
+        match arg.to_string_lossy().as_ref() {
+            "-v" | "--verbose" => verbose += 1,
+            "-vv" => verbose += 2,
+            question => questions.push(question.to_string()),
+        }
+    }
+    let verbosity = match verbose {
+        0 => Verbosity::Quiet,
+        1 => Verbosity::NewMessages,
+        _ => Verbosity::WholeContext,
+    };
+    match questions.pop() {
+        Some(question) if questions.is_empty() && !question.is_empty() => Ok(Options {
+            question,
+            verbosity,
         }),
-        _ => Err("usage: ragent [-d | --debug] \"<question>\""),
+        _ => Err("usage: ragent [-v | -vv] \"<question>\""),
     }
 }
 

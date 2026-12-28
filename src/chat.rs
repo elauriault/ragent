@@ -206,6 +206,7 @@ mod tests {
     use std::net::TcpListener;
 
     use super::*;
+    use crate::trace::Verbosity;
 
     #[tokio::test]
     async fn gives_up_when_the_server_never_replies() {
@@ -221,7 +222,7 @@ mod tests {
             &[],
             &[],
             Duration::from_millis(100),
-            &mut Trace::new(false),
+            &mut Trace::new(Verbosity::Quiet),
         )
         .await;
 
