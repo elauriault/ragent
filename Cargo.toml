@@ -5,6 +5,11 @@ edition = "2024"
 
 [dependencies]
 reqwest = { version = "0.13.5", features = ["json"] }
+rmcp = { version = "3.17.1", default-features = false, features = ["client", "transport-child-process", "base64"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
-tokio = { version = "1.55.1", features = ["macros", "rt"] }
+tokio = { version = "1.55.1", features = ["macros", "rt", "time"] }
+
+[dev-dependencies]
+rmcp = { version = "3.17.1", default-features = false, features = ["server", "macros", "transport-io"] }
+schemars = "1"

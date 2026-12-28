@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "demo": {
+      "command": "cargo",
+      "args": ["run", "--quiet", "--example", "demo_server"],
+      "env": { "DEMO_COLOR": "blue" }
+    }
+  }
+}

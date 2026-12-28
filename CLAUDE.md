@@ -7,17 +7,19 @@ An AI agent written in Rust. It sends a prompt to an LLM, lets the model call to
 - The LLM is an open model on our own cluster, behind an OpenAI-compatible chat completions endpoint.
 - Base URL, model name and API key come from environment variables: `AGENT_BASE_URL`, `AGENT_MODEL`, `AGENT_API_KEY`. Never hardcode them. Switching models must not require a code change.
 - HTTP uses `reqwest`, JSON uses `serde` and `serde_json`. Do not add an LLM SDK or agent framework.
+- Tools come from MCP servers, through the official `rmcp` SDK. Only local servers are supported for now. Keep everything outside `connect` in `src/mcp.rs` independent of how a server is reached, so that remote servers can be added there.
+- The user approves every tool call. Do not add a way around this without asking me.
 - Model-generated Python runs only in a sandbox, never directly on the host. It needs a timeout, an output size limit, and no network by default. Ask me which sandbox to use before implementing it.
 - The agent loop has a maximum number of iterations and stops when the model repeats the same tool call with the same arguments.
 
 ## Roadmap
 
-Do these in order. Do not start a step until I confirm the previous one.
+This is tentative. We agree on the next step in conversation, so do not start one that I have not asked for.
 
-1. Send one prompt to the endpoint and print the reply.
-2. Hold a conversation: a system prompt, and replies that carry the earlier messages.
-3. Add the sandboxed Python tool.
-4. Loop: send tool results back until the model gives a final answer.
+1. Done: send one prompt to the endpoint and print the reply.
+2. Done: hold a conversation, with a system prompt.
+3. Done: call tools from local MCP servers in a loop until the model gives a final answer.
+4. Run Python in a sandbox, possibly as an MCP server.
 5. Add reflection on the results of its actions.
 
 ## Working rules

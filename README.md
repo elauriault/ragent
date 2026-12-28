@@ -28,6 +28,19 @@ cargo run -- "What is BGP?"
 
 You can then reply to continue the conversation. Press Ctrl+D to end it. In a script, add `< /dev/null` to get one answer and exit.
 
-The instructions given to the model are in [prompts/system.md](prompts/system.md). Rebuild after changing them.
+The instructions given to the model are in [prompts/system.md](prompts/system.md), plus [prompts/tools.md](prompts/tools.md) when there are tools. Rebuild after changing them.
+
+### Tools
+
+`ragent` can use tools from local [MCP](https://modelcontextprotocol.io) servers. List them in `mcp.json` in the current directory. To try the harmless demo server in this repo:
+
+```
+cp mcp.example.json mcp.json
+cargo run -- "Use your tool to add 1234 and 5678"
+```
+
+You are asked before every call, and only `y` or `yes` runs it. The servers themselves start without asking and run with your permissions, so only list servers you trust. `mcp.json` is ignored by Git because it can hold secrets.
+
+### Output
 
 Answers go to standard output. Errors go to standard error. If the first question fails, the exit code is non-zero; a later failure is reported and you can try again.

@@ -1,62 +1,9 @@
-mod support;
-
 use std::fs;
-use std::io::Write;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::path::Path;
 
 use serde_json::json;
-use support::MockServer;
 
-const SYSTEM_PROMPT: &str = include_str!("../prompts/system.md");
-const ANSWER: &str =
-    r#"{"choices":[{"message":{"role":"assistant","content":"A routing protocol."}}]}"#;
-
-fn ragent(args: &[&str], env: &[(&str, &str)]) -> Output {
-    ragent_in(Path::new(env!("CARGO_TARGET_TMPDIR")), args, env)
-}
-
-fn ragent_in(directory: &Path, args: &[&str], env: &[(&str, &str)]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_ragent"))
-        .args(args)
-        .env_clear()
-        .envs(env.iter().copied())
-        .current_dir(directory)
-        .output()
-        .unwrap()
-}
-
-/// Creates a directory holding only a `.env` file. The name must be unique per test.
-fn directory_with_env_file(name: &str, contents: &str) -> PathBuf {
-    let directory = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
-    fs::create_dir_all(&directory).unwrap();
-    fs::write(directory.join(".env"), contents).unwrap();
-    directory
-}
-
-fn ask(server: &MockServer) -> Output {
-    ragent(
-        &["What is BGP?"],
-        &[
-            ("AGENT_BASE_URL", &server.base_url),
-            ("AGENT_MODEL", "test-model"),
-        ],
-    )
-}
-
-fn stdout(output: &Output) -> String {
-    String::from_utf8(output.stdout.clone()).unwrap()
-}
-
-fn assert_fails_with(output: &Output, expected: &str) {
-    let stderr = String::from_utf8(output.stderr.clone()).unwrap();
-    assert_eq!(output.status.code(), Some(1), "stderr: {stderr}");
-    assert!(
-        stderr.contains(expected),
-        "expected {expected:?} in: {stderr}"
-    );
-    assert_eq!(stdout(output), "");
-}
+use crate::support::*;
 
 #[test]
 fn prints_the_answer_to_the_question() {
@@ -235,36 +182,21 @@ fn reports_an_unreadable_env_file() {
     );
 }
 
-/// Asks "What is BGP?" and then sends `input` as if typed in the terminal.
-fn converse(server: &MockServer, input: &str) -> Output {
-    let mut program = Command::new(env!("CARGO_BIN_EXE_ragent"))
-        .arg("What is BGP?")
-        .env_clear()
-        .env("AGENT_BASE_URL", &server.base_url)
-        .env("AGENT_MODEL", "test-model")
-        .current_dir(env!("CARGO_TARGET_TMPDIR"))
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    program
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(input.as_bytes())
-        .unwrap();
-    program.wait_with_output().unwrap()
-}
-
 const SECOND_ANSWER: &str =
     r#"{"choices":[{"message":{"role":"assistant","content":"Port 179."}}]}"#;
 
 #[test]
 fn sends_the_whole_conversation_with_each_reply() {
-    let server = MockServer::replying_in_turn(vec![("200 OK", ANSWER), ("200 OK", SECOND_ANSWER)]);
+    let server = MockServer::replying_in_turn(vec![
+        ("200 OK", ANSWER.to_string()),
+        ("200 OK", SECOND_ANSWER.to_string()),
+    ]);
 
-    let output = converse(&server, "Which port?\n");
+    let output = converse(
+        Path::new(env!("CARGO_TARGET_TMPDIR")),
+        &server,
+        "Which port?\n",
+    );
 
     assert!(output.status.success());
     assert_eq!(stdout(&output), "A routing protocol.\nPort 179.\n");
@@ -284,7 +216,7 @@ fn sends_the_whole_conversation_with_each_reply() {
 fn ignores_blank_replies() {
     let server = MockServer::replying("200 OK", ANSWER);
 
-    let output = converse(&server, "\n   \n");
+    let output = converse(Path::new(env!("CARGO_TARGET_TMPDIR")), &server, "\n   \n");
 
     assert!(output.status.success());
     assert_eq!(stdout(&output), "A routing protocol.\n");
@@ -294,12 +226,16 @@ fn ignores_blank_replies() {
 #[test]
 fn keeps_the_conversation_going_after_a_failed_reply() {
     let server = MockServer::replying_in_turn(vec![
-        ("200 OK", ANSWER),
-        ("503 Service Unavailable", "busy"),
-        ("200 OK", SECOND_ANSWER),
+        ("200 OK", ANSWER.to_string()),
+        ("503 Service Unavailable", "busy".to_string()),
+        ("200 OK", SECOND_ANSWER.to_string()),
     ]);
 
-    let output = converse(&server, "Which port?\nWhich port, please?\n");
+    let output = converse(
+        Path::new(env!("CARGO_TARGET_TMPDIR")),
+        &server,
+        "Which port?\nWhich port, please?\n",
+    );
 
     assert!(output.status.success());
     assert_eq!(stdout(&output), "A routing protocol.\nPort 179.\n");

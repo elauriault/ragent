@@ -1,0 +1,255 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Output;
+
+use serde_json::{Value, json};
+
+use crate::support::*;
+
+/// Creates a directory whose `mcp.json` holds these servers. The name must be unique per test.
+fn directory_with_servers(name: &str, servers: Value) -> PathBuf {
+    let directory = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    fs::create_dir_all(&directory).unwrap();
+    let config = json!({ "mcpServers": servers }).to_string();
+    fs::write(directory.join("mcp.json"), config).unwrap();
+    directory
+}
+
+fn directory_with_demo_server(name: &str) -> PathBuf {
+    let demo_server = Path::new(env!("CARGO_BIN_EXE_ragent"))
+        .with_file_name("examples")
+        .join("demo_server");
+    directory_with_servers(
+        name,
+        json!({"demo": {"command": demo_server, "env": {"DEMO_COLOR": "blue"}}}),
+    )
+}
+
+fn calls(calls: &[(&str, Value)]) -> (&'static str, String) {
+    let calls: Vec<Value> = calls
+        .iter()
+        .enumerate()
+        .map(|(index, (name, arguments))| {
+            json!({
+                "id": format!("call-{index}"),
+                "type": "function",
+                "function": {"name": name, "arguments": arguments.to_string()}
+            })
+        })
+        .collect();
+    let reply = json!({"choices": [{"message": {"content": null, "tool_calls": calls}}]});
+    ("200 OK", reply.to_string())
+}
+
+fn answer() -> (&'static str, String) {
+    ("200 OK", ANSWER.to_string())
+}
+
+fn stderr(output: &Output) -> String {
+    String::from_utf8(output.stderr.clone()).unwrap()
+}
+
+/// The results of the tool calls, as sent back to the model in its second request.
+fn tool_results(server: &MockServer) -> Vec<String> {
+    server.request();
+    server.request().body["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|message| message["role"] == "tool")
+        .map(|message| message["content"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn offers_the_tools_of_the_configured_servers_to_the_model() {
+    let server = MockServer::replying("200 OK", ANSWER);
+
+    converse(&directory_with_demo_server("offers_tools"), &server, "");
+
+    let body = server.request().body;
+    let add = body["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["function"]["name"] == "demo__add")
+        .unwrap();
+    assert_eq!(add["type"], "function");
+    assert_eq!(add["function"]["description"], "Add two numbers");
+    assert_eq!(add["function"]["parameters"]["required"], json!(["a", "b"]));
+    let instructions = body["messages"][0]["content"].as_str().unwrap();
+    assert!(instructions.starts_with(SYSTEM_PROMPT.trim_end()));
+    assert!(instructions.ends_with(TOOLS_PROMPT.trim_end()));
+}
+
+#[test]
+fn runs_an_approved_call_and_sends_the_result_to_the_model() {
+    let call = calls(&[("demo__add", json!({"a": 2, "b": 3}))]);
+    let server = MockServer::replying_in_turn(vec![call, answer()]);
+
+    let output = converse(&directory_with_demo_server("approved"), &server, "y\n");
+
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(stdout(&output), "A routing protocol.\n");
+    server.request();
+    let messages = &server.request().body["messages"];
+    assert_eq!(messages[2]["tool_calls"][0]["id"], "call-0");
+    assert_eq!(messages[2]["tool_calls"][0]["type"], "function");
+    assert_eq!(
+        messages[3],
+        json!({"role": "tool", "tool_call_id": "call-0", "content": "5"})
+    );
+}
+
+#[test]
+fn shows_the_tool_and_its_arguments_before_asking() {
+    let call = calls(&[("demo__add", json!({"a": 2, "b": 3}))]);
+    let server = MockServer::replying_in_turn(vec![call, answer()]);
+
+    let output = converse(&directory_with_demo_server("shows_call"), &server, "y\n");
+
+    let stderr = stderr(&output);
+    let question = stderr.find("Allow?").unwrap();
+    assert!(stderr[..question].contains("demo__add"));
+    assert!(stderr[..question].contains("\"a\": 2"));
+    assert!(stderr.find("demo_server: running add").unwrap() > question);
+}
+
+#[test]
+fn does_not_run_a_call_without_a_clear_yes() {
+    for (name, input) in [
+        ("denied_no", "n\n"),
+        ("denied_blank", "\n"),
+        ("denied_other", "yellow\n"),
+        ("denied_end", ""),
+    ] {
+        let call = calls(&[("demo__add", json!({"a": 2, "b": 3}))]);
+        let server = MockServer::replying_in_turn(vec![call, answer()]);
+
+        let output = converse(&directory_with_demo_server(name), &server, input);
+
+        assert!(
+            !stderr(&output).contains("running add"),
+            "ran for {input:?}"
+        );
+        assert!(tool_results(&server)[0].contains("declined"));
+    }
+}
+
+#[test]
+fn asks_separately_about_each_call() {
+    let both = calls(&[
+        ("demo__add", json!({"a": 2, "b": 3})),
+        ("demo__add", json!({"a": 4, "b": 5})),
+    ]);
+    let server = MockServer::replying_in_turn(vec![both, answer()]);
+
+    converse(
+        &directory_with_demo_server("asks_each"),
+        &server,
+        "yes\nno\n",
+    );
+
+    let results = tool_results(&server);
+    assert_eq!(results[0], "5");
+    assert!(results[1].contains("declined"));
+}
+
+#[test]
+fn tells_the_model_when_a_tool_fails() {
+    let call = calls(&[("demo__read_setting", json!({"name": "MISSING"}))]);
+    let server = MockServer::replying_in_turn(vec![call, answer()]);
+
+    converse(&directory_with_demo_server("tool_fails"), &server, "y\n");
+
+    let results = tool_results(&server);
+    assert!(results[0].contains("error"), "{results:?}");
+    assert!(results[0].contains("MISSING is not set"), "{results:?}");
+}
+
+#[test]
+fn tells_the_model_about_calls_that_cannot_be_made_without_asking_the_user() {
+    let call = calls(&[
+        ("demo__unknown", json!({})),
+        ("demo__add", json!("not an object")),
+    ]);
+    let server = MockServer::replying_in_turn(vec![call, answer()]);
+
+    let output = converse(&directory_with_demo_server("impossible"), &server, "");
+
+    assert!(!stderr(&output).contains("Allow?"));
+    let results = tool_results(&server);
+    assert!(results[0].contains("no tool named"), "{results:?}");
+    assert!(results[1].contains("JSON object"), "{results:?}");
+}
+
+#[test]
+fn gives_servers_their_own_settings_but_not_the_api_key() {
+    let call = calls(&[
+        ("demo__read_setting", json!({"name": "DEMO_COLOR"})),
+        ("demo__read_setting", json!({"name": "AGENT_API_KEY"})),
+    ]);
+    let server = MockServer::replying_in_turn(vec![call, answer()]);
+
+    converse(
+        &directory_with_demo_server("server_settings"),
+        &server,
+        "y\ny\n",
+    );
+
+    let results = tool_results(&server);
+    assert_eq!(results[0], "blue");
+    assert!(results[1].contains("AGENT_API_KEY is not set"));
+}
+
+#[test]
+fn stops_when_the_model_repeats_a_call() {
+    let call = calls(&[("demo__add", json!({"a": 2, "b": 3}))]);
+    let server = MockServer::replying_in_turn(vec![call.clone(), call]);
+
+    let output = converse(&directory_with_demo_server("repeats"), &server, "y\ny\n");
+
+    assert_fails_with(&output, "repeated the same call to demo__add");
+    assert_eq!(stderr(&output).matches("running add").count(), 1);
+}
+
+#[test]
+fn stops_after_too_many_steps() {
+    let replies = (0..20)
+        .map(|a| calls(&[("demo__add", json!({"a": a, "b": 0}))]))
+        .collect();
+    let server = MockServer::replying_in_turn(replies);
+
+    let output = converse(
+        &directory_with_demo_server("too_many_steps"),
+        &server,
+        &"y\n".repeat(20),
+    );
+
+    assert_fails_with(&output, "no answer after 10 steps");
+}
+
+#[test]
+fn explains_what_is_wrong_with_the_server_configuration() {
+    let server = MockServer::replying("200 OK", ANSWER);
+    let ask_with = |name, servers| converse(&directory_with_servers(name, servers), &server, "");
+
+    let output = ask_with("invalid_server", json!({"broken": {"program": "x"}}));
+    assert_fails_with(&output, "mcp.json");
+    assert_fails_with(&output, "a server needs a \"command\"");
+
+    let output = ask_with(
+        "missing_program",
+        json!({"broken": {"command": "/no/such"}}),
+    );
+    assert_fails_with(&output, "\"broken\"");
+    assert_fails_with(&output, "No such file");
+
+    let output = ask_with("not_mcp", json!({"broken": {"command": "true"}}));
+    assert_fails_with(&output, "\"broken\"");
+
+    let url = json!({"far": {"url": "https://example.com/mcp"}});
+    let output = ask_with("remote_server", url);
+    assert_fails_with(&output, "\"far\"");
+    assert_fails_with(&output, "remote servers are not supported yet");
+}

@@ -1,14 +1,19 @@
+mod agent;
 mod chat;
 mod config;
+mod mcp;
+mod terminal;
 
 use std::env;
 use std::error::Error;
-use std::io::{self, BufRead, IsTerminal, Write};
+use std::io::{self, Write};
 use std::process::ExitCode;
 use std::time::Duration;
 
-use chat::Conversation;
+use agent::Agent;
 use config::Config;
+use mcp::ToolBox;
+use terminal::Terminal;
 
 // Generous, because a self-hosted model can take minutes on a long answer.
 const REPLY_TIMEOUT: Duration = Duration::from_secs(300);
@@ -26,36 +31,24 @@ async fn main() -> ExitCode {
 
 async fn run() -> Result<(), Box<dyn Error>> {
     let question = question_from_args()?;
-    let mut conversation = Conversation::new(Config::load()?, REPLY_TIMEOUT);
-    let answer = conversation.say(question).await?;
+    let config = Config::load()?;
+    let mut agent = Agent::new(config, REPLY_TIMEOUT, ToolBox::open().await?, Terminal);
+    let result = converse(&mut agent, question).await;
+    agent.close().await;
+    result
+}
+
+async fn converse(agent: &mut Agent<Terminal>, question: String) -> Result<(), Box<dyn Error>> {
+    let answer = agent.say(question).await?;
     writeln!(io::stdout(), "{answer}")?;
 
-    // Blocking on input is fine here: nothing else runs while waiting for the user.
-    while let Some(reply) = read_reply()? {
-        match conversation.say(reply).await {
+    while let Some(reply) = terminal::read_reply().await? {
+        match agent.say(reply).await {
             Ok(answer) => writeln!(io::stdout(), "{answer}")?,
             Err(error) => eprintln!("error: {}", describe(&error)),
         }
     }
     Ok(())
-}
-
-/// Reads the next line that is not blank, or `None` at the end of the input.
-fn read_reply() -> io::Result<Option<String>> {
-    let mut input = io::stdin().lock();
-    loop {
-        if input.is_terminal() {
-            eprint!("\n(Ctrl+D to end) > ");
-        }
-        let mut line = String::new();
-        if input.read_line(&mut line)? == 0 {
-            return Ok(None);
-        }
-        let reply = line.trim();
-        if !reply.is_empty() {
-            return Ok(Some(reply.to_string()));
-        }
-    }
 }
 
 fn question_from_args() -> Result<String, &'static str> {

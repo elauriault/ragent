@@ -4,10 +4,10 @@ use std::time::Duration;
 
 use reqwest::{Client, StatusCode};
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 
 use crate::config::Config;
 
-const SYSTEM_PROMPT: &str = include_str!("../prompts/system.md");
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_ERROR_BODY_CHARS: usize = 500;
 
@@ -47,23 +47,77 @@ impl From<reqwest::Error> for ChatError {
 }
 
 #[derive(Serialize)]
-#[serde(rename_all = "lowercase")]
-enum Role {
-    System,
-    User,
-    Assistant,
+#[serde(tag = "role", rename_all = "lowercase")]
+pub enum Message {
+    System {
+        content: String,
+    },
+    User {
+        content: String,
+    },
+    Assistant {
+        content: Option<String>,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        tool_calls: Vec<ToolCall>,
+    },
+    Tool {
+        tool_call_id: String,
+        content: String,
+    },
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct ToolCall {
+    pub id: String,
+    #[serde(rename = "type", default)]
+    kind: FunctionKind,
+    pub function: FunctionCall,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct FunctionCall {
+    pub name: String,
+    /// JSON written by the model, so not necessarily valid.
+    pub arguments: String,
 }
 
 #[derive(Serialize)]
-struct Message {
-    role: Role,
-    content: String,
+pub struct ToolDefinition {
+    #[serde(rename = "type")]
+    kind: FunctionKind,
+    pub function: FunctionDefinition,
+}
+
+#[derive(Serialize)]
+pub struct FunctionDefinition {
+    pub name: String,
+    pub description: String,
+    pub parameters: Map<String, Value>,
+}
+
+impl From<FunctionDefinition> for ToolDefinition {
+    fn from(function: FunctionDefinition) -> Self {
+        Self {
+            kind: FunctionKind::Function,
+            function,
+        }
+    }
+}
+
+/// The only kind of tool the API defines, but it must be named in every tool and call.
+#[derive(Clone, Copy, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum FunctionKind {
+    #[default]
+    Function,
 }
 
 #[derive(Serialize)]
 struct ChatRequest<'a> {
     model: &'a str,
     messages: &'a [Message],
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    tools: &'a [ToolDefinition],
 }
 
 #[derive(Deserialize)]
@@ -79,54 +133,24 @@ struct Choice {
 #[derive(Deserialize)]
 struct ReplyMessage {
     content: Option<String>,
+    tool_calls: Option<Vec<ToolCall>>,
 }
 
-/// A conversation with the model. The API is stateless, so every request carries all of it.
-pub struct Conversation {
-    config: Config,
-    timeout: Duration,
-    messages: Vec<Message>,
+pub enum Reply {
+    Answer(String),
+    ToolCalls {
+        comment: Option<String>,
+        calls: Vec<ToolCall>,
+    },
 }
 
-impl Conversation {
-    pub fn new(config: Config, timeout: Duration) -> Self {
-        Self {
-            config,
-            timeout,
-            messages: vec![Message {
-                role: Role::System,
-                content: SYSTEM_PROMPT.trim_end().to_string(),
-            }],
-        }
-    }
-
-    /// Sends a message and returns the answer. A message that fails is not kept.
-    pub async fn say(&mut self, message: String) -> Result<String, ChatError> {
-        self.messages.push(Message {
-            role: Role::User,
-            content: message,
-        });
-        match complete(&self.config, &self.messages, self.timeout).await {
-            Ok(answer) => {
-                self.messages.push(Message {
-                    role: Role::Assistant,
-                    content: answer.clone(),
-                });
-                Ok(answer)
-            }
-            Err(error) => {
-                self.messages.pop();
-                Err(error)
-            }
-        }
-    }
-}
-
-async fn complete(
+/// Sends the whole conversation to the model, because the API keeps no state.
+pub async fn complete(
     config: &Config,
     messages: &[Message],
+    tools: &[ToolDefinition],
     timeout: Duration,
-) -> Result<String, ChatError> {
+) -> Result<Reply, ChatError> {
     let client = Client::builder()
         .connect_timeout(CONNECT_TIMEOUT)
         .timeout(timeout)
@@ -136,6 +160,7 @@ async fn complete(
     let mut request = client.post(url).json(&ChatRequest {
         model: &config.model,
         messages,
+        tools,
     });
     if let Some(api_key) = &config.api_key {
         request = request.bearer_auth(api_key);
@@ -152,13 +177,20 @@ async fn complete(
     }
 
     let reply: ChatReply = serde_json::from_str(&body).map_err(ChatError::InvalidReply)?;
-    reply
+    let message = reply
         .choices
         .into_iter()
         .next()
-        .and_then(|choice| choice.message.content)
-        .filter(|answer| !answer.is_empty())
-        .ok_or(ChatError::NoAnswer)
+        .ok_or(ChatError::NoAnswer)?
+        .message;
+    let content = message.content.filter(|content| !content.trim().is_empty());
+    match message.tool_calls {
+        Some(calls) if !calls.is_empty() => Ok(Reply::ToolCalls {
+            comment: content,
+            calls,
+        }),
+        _ => content.map(Reply::Answer).ok_or(ChatError::NoAnswer),
+    }
 }
 
 #[cfg(test)]
@@ -176,9 +208,7 @@ mod tests {
             api_key: None,
         };
 
-        let result = Conversation::new(config, Duration::from_millis(100))
-            .say("What is BGP?".to_string())
-            .await;
+        let result = complete(&config, &[], &[], Duration::from_millis(100)).await;
 
         assert!(matches!(result, Err(ChatError::Http(error)) if error.is_timeout()));
     }
