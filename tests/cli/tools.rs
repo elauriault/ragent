@@ -1,6 +1,5 @@
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Output;
 
 use serde_json::{Value, json};
 
@@ -43,10 +42,6 @@ fn calls(calls: &[(&str, Value)]) -> (&'static str, String) {
 
 fn answer() -> (&'static str, String) {
     ("200 OK", ANSWER.to_string())
-}
-
-fn stderr(output: &Output) -> String {
-    String::from_utf8(output.stderr.clone()).unwrap()
 }
 
 /// What the servers wrote to their standard error. The demo server reports each tool it runs.

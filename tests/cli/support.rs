@@ -44,6 +44,10 @@ pub fn ask(server: &MockServer) -> Output {
     )
 }
 
+pub fn stderr(output: &Output) -> String {
+    String::from_utf8(output.stderr.clone()).unwrap()
+}
+
 pub fn stdout(output: &Output) -> String {
     String::from_utf8(output.stdout.clone()).unwrap()
 }
@@ -60,8 +64,12 @@ pub fn assert_fails_with(output: &Output, expected: &str) {
 
 /// Asks "What is BGP?" and then sends `input` as if typed in the terminal.
 pub fn converse(directory: &Path, server: &MockServer, input: &str) -> Output {
+    converse_with(&["What is BGP?"], directory, server, input)
+}
+
+pub fn converse_with(args: &[&str], directory: &Path, server: &MockServer, input: &str) -> Output {
     let mut program = Command::new(env!("CARGO_BIN_EXE_ragent"))
-        .arg("What is BGP?")
+        .args(args)
         .env_clear()
         .env("AGENT_BASE_URL", &server.base_url)
         .env("AGENT_MODEL", "test-model")

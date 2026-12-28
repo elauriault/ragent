@@ -53,7 +53,7 @@ fn present(call: &ProposedCall) -> String {
 }
 
 /// Escapes characters that could make the terminal show something other than what will run.
-fn visible(text: &str) -> String {
+pub fn visible(text: &str) -> String {
     text.chars()
         .map(|c| match c {
             '\n' => c.to_string(),

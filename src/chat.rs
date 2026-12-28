@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::config::Config;
+use crate::trace::Trace;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_ERROR_BODY_CHARS: usize = 500;
@@ -150,6 +151,7 @@ pub async fn complete(
     messages: &[Message],
     tools: &[ToolDefinition],
     timeout: Duration,
+    trace: &mut Trace,
 ) -> Result<Reply, ChatError> {
     let client = Client::builder()
         .connect_timeout(CONNECT_TIMEOUT)
@@ -157,11 +159,13 @@ pub async fn complete(
         .build()?;
 
     let url = format!("{}/chat/completions", config.base_url.trim_end_matches('/'));
-    let mut request = client.post(url).json(&ChatRequest {
+    let body = ChatRequest {
         model: &config.model,
         messages,
         tools,
-    });
+    };
+    trace.request(&url, &body);
+    let mut request = client.post(url).json(&body);
     if let Some(api_key) = &config.api_key {
         request = request.bearer_auth(api_key);
     }
@@ -169,6 +173,7 @@ pub async fn complete(
     let response = request.send().await?;
     let status = response.status();
     let body = response.text().await?;
+    trace.reply(status, &body);
     if !status.is_success() {
         return Err(ChatError::Status {
             status,
@@ -211,7 +216,14 @@ mod tests {
             api_key: None,
         };
 
-        let result = complete(&config, &[], &[], Duration::from_millis(100)).await;
+        let result = complete(
+            &config,
+            &[],
+            &[],
+            Duration::from_millis(100),
+            &mut Trace::new(false),
+        )
+        .await;
 
         assert!(matches!(result, Err(ChatError::Http(error)) if error.is_timeout()));
     }

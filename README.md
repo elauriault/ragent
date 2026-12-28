@@ -43,6 +43,16 @@ What the servers log goes to `mcp.log`, which is replaced on each start.
 
 You are asked before every call, and only `y` or `yes` runs it. The servers themselves start without asking and run with your permissions, so only list servers you trust. `mcp.json` is ignored by Git because it can hold secrets.
 
+### Debugging
+
+Add `-d` or `--debug` to see each request to the model and its raw reply:
+
+```
+cargo run -- -d "What is BGP?"
+```
+
+The first request is shown in full, and later ones show only the new messages. The API key is never part of it, but your questions and the tool results are.
+
 ### Output
 
 Answers go to standard output. Errors go to standard error. If the first question fails, the exit code is non-zero; a later failure is reported and you can try again.

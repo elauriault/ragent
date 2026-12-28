@@ -10,6 +10,7 @@ use crate::chat::{self, ChatError, FunctionCall, Message, Reply};
 use crate::clock;
 use crate::config::Config;
 use crate::mcp::ToolBox;
+use crate::trace::Trace;
 
 const SYSTEM_PROMPT: &str = include_str!("../prompts/system.md");
 const TOOLS_PROMPT: &str = include_str!("../prompts/tools.md");
@@ -71,10 +72,17 @@ pub struct Agent<A> {
     tools: ToolBox,
     approver: A,
     messages: Vec<Message>,
+    trace: Trace,
 }
 
 impl<A: Approver> Agent<A> {
-    pub fn new(config: Config, timeout: Duration, tools: ToolBox, approver: A) -> Self {
+    pub fn new(
+        config: Config,
+        timeout: Duration,
+        tools: ToolBox,
+        approver: A,
+        trace: Trace,
+    ) -> Self {
         let mut instructions = SYSTEM_PROMPT.trim_end().to_string();
         if !tools.definitions().is_empty() {
             instructions.push_str("\n\n");
@@ -92,6 +100,7 @@ impl<A: Approver> Agent<A> {
             messages: vec![Message::System {
                 content: instructions,
             }],
+            trace,
         }
     }
 
@@ -103,6 +112,7 @@ impl<A: Approver> Agent<A> {
         let result = self.work().await;
         if result.is_err() {
             self.messages.truncate(start);
+            self.trace.truncate(start);
         }
         result
     }
@@ -115,7 +125,15 @@ impl<A: Approver> Agent<A> {
         let mut made = HashSet::new();
         for _ in 0..MAX_STEPS {
             let definitions = self.tools.definitions();
-            match chat::complete(&self.config, &self.messages, definitions, self.timeout).await? {
+            match chat::complete(
+                &self.config,
+                &self.messages,
+                definitions,
+                self.timeout,
+                &mut self.trace,
+            )
+            .await?
+            {
                 Reply::Answer(answer) => {
                     self.messages.push(Message::Assistant {
                         content: Some(answer.clone()),

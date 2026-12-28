@@ -4,6 +4,7 @@ mod clock;
 mod config;
 mod mcp;
 mod terminal;
+mod trace;
 
 use std::env;
 use std::error::Error;
@@ -15,6 +16,7 @@ use agent::Agent;
 use config::Config;
 use mcp::ToolBox;
 use terminal::Terminal;
+use trace::Trace;
 
 // Generous, because a self-hosted model can take minutes on a long answer.
 const REPLY_TIMEOUT: Duration = Duration::from_secs(300);
@@ -31,10 +33,16 @@ async fn main() -> ExitCode {
 }
 
 async fn run() -> Result<(), Box<dyn Error>> {
-    let question = question_from_args()?;
+    let options = options_from_args()?;
     let config = Config::load()?;
-    let mut agent = Agent::new(config, REPLY_TIMEOUT, ToolBox::open().await?, Terminal);
-    let result = converse(&mut agent, question).await;
+    let mut agent = Agent::new(
+        config,
+        REPLY_TIMEOUT,
+        ToolBox::open().await?,
+        Terminal,
+        Trace::new(options.debug),
+    );
+    let result = converse(&mut agent, options.question).await;
     agent.close().await;
     result
 }
@@ -52,13 +60,22 @@ async fn converse(agent: &mut Agent<Terminal>, question: String) -> Result<(), B
     Ok(())
 }
 
-fn question_from_args() -> Result<String, &'static str> {
-    let mut args = env::args_os().skip(1);
-    match (args.next(), args.next()) {
-        (Some(question), None) if !question.is_empty() => {
-            Ok(question.to_string_lossy().into_owned())
-        }
-        _ => Err("usage: ragent \"<question>\""),
+struct Options {
+    question: String,
+    debug: bool,
+}
+
+fn options_from_args() -> Result<Options, &'static str> {
+    let (flags, questions): (Vec<_>, Vec<_>) = env::args_os()
+        .skip(1)
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .partition(|arg| arg == "-d" || arg == "--debug");
+    match questions.as_slice() {
+        [question] if !question.is_empty() => Ok(Options {
+            question: question.clone(),
+            debug: !flags.is_empty(),
+        }),
+        _ => Err("usage: ragent [-d | --debug] \"<question>\""),
     }
 }
 
