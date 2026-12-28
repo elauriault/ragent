@@ -7,10 +7,11 @@ mod terminal;
 mod trace;
 
 use std::env;
-use std::error::Error;
 use std::io::{self, Write};
 use std::process::ExitCode;
 use std::time::Duration;
+
+use anyhow::{Result, bail};
 
 use agent::Agent;
 use config::Config;
@@ -26,13 +27,13 @@ async fn main() -> ExitCode {
     match run().await {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("error: {}", describe(error.as_ref()));
+            report(&error);
             ExitCode::FAILURE
         }
     }
 }
 
-async fn run() -> Result<(), Box<dyn Error>> {
+async fn run() -> Result<()> {
     let options = options_from_args()?;
     let config = Config::load()?;
     let mut agent = Agent::new(
@@ -47,14 +48,14 @@ async fn run() -> Result<(), Box<dyn Error>> {
     result
 }
 
-async fn converse(agent: &mut Agent<Terminal>, question: String) -> Result<(), Box<dyn Error>> {
+async fn converse(agent: &mut Agent<Terminal>, question: String) -> Result<()> {
     let answer = agent.say(question).await?;
     writeln!(io::stdout(), "{answer}")?;
 
     while let Some(reply) = terminal::read_reply().await? {
         match agent.say(reply).await {
             Ok(answer) => writeln!(io::stdout(), "{answer}")?,
-            Err(error) => eprintln!("error: {}", describe(&error)),
+            Err(error) => report(&error.into()),
         }
     }
     Ok(())
@@ -65,7 +66,7 @@ struct Options {
     verbosity: Verbosity,
 }
 
-fn options_from_args() -> Result<Options, &'static str> {
+fn options_from_args() -> Result<Options> {
     let mut verbose = 0;
     let mut questions = Vec::new();
     for arg in env::args_os().skip(1) {
@@ -85,17 +86,11 @@ fn options_from_args() -> Result<Options, &'static str> {
             question,
             verbosity,
         }),
-        _ => Err("usage: ragent [-v | -vv] \"<question>\""),
+        _ => bail!("usage: ragent [-v | -vv] \"<question>\""),
     }
 }
 
-/// Joins an error with its causes, since the useful detail is often the last one.
-fn describe(error: &dyn Error) -> String {
-    let mut description = error.to_string();
-    let mut cause = error.source();
-    while let Some(error) = cause {
-        description.push_str(&format!(": {error}"));
-        cause = error.source();
-    }
-    description
+/// Shows an error with its causes, since the useful detail is often the last one.
+fn report(error: &anyhow::Error) {
+    eprintln!("error: {error:#}");
 }
