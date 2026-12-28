@@ -84,3 +84,25 @@ The API key is never shown, but your questions and the tool results are.
 ### Output
 
 Answers go to standard output. Errors go to standard error. If the first question fails, the exit code is non-zero; a later failure is reported and you can try again.
+
+## Benchmark
+
+[bench/gaia.py](bench/gaia.py) measures `ragent` on [GAIA](https://huggingface.co/datasets/gaia-benchmark/GAIA), using the Level 1 validation questions that need no attached file. It needs [uv](https://docs.astral.sh/uv/), and the calculator and web search in `mcp.json`.
+
+Accept the terms on the GAIA page, log in, and download the questions:
+
+```
+uvx --from huggingface_hub hf auth login
+uvx --from huggingface_hub hf download gaia-benchmark/GAIA 2023/validation/metadata.level1.parquet --repo-type dataset --local-dir bench/data
+```
+
+Then run it. Use `--limit 5` for a quick try:
+
+```
+cargo build --release
+uv run bench/gaia.py
+```
+
+It approves web search, page reading and the calculator by itself, and declines every other tool. The questions, answers and logs stay in `bench/data`, which Git ignores because GAIA's terms forbid sharing them.
+
+Test the runner itself with `python3 bench/test_gaia.py`.
