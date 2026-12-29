@@ -1,6 +1,6 @@
 use std::io::{self, BufRead, IsTerminal};
 
-use serde_json::Value;
+use serde_json::{Map, Value};
 use tokio::task;
 
 use crate::agent::{Approver, ProposedCall};
@@ -42,13 +42,27 @@ async fn read_line() -> io::Result<Option<String>> {
 }
 
 fn present(call: &ProposedCall) -> String {
-    let arguments = Value::Object(call.arguments.clone());
+    let (multiline, others): (Map<_, _>, Map<_, _>) = call
+        .arguments
+        .clone()
+        .into_iter()
+        .partition(|(_, value)| value.as_str().is_some_and(|text| text.contains('\n')));
     let mut text = String::new();
     if let Some(comment) = call.comment {
         text.push_str(comment.trim());
         text.push_str("\n\n");
     }
-    text.push_str(&format!("Tool call: {}\n{arguments:#}", call.tool));
+    text.push_str(&format!("Tool call: {}", call.tool));
+    if multiline.is_empty() || !others.is_empty() {
+        text.push_str(&format!("\n{:#}", Value::Object(others)));
+    }
+    for (name, program) in &multiline {
+        text.push_str(&format!("\n{name:?}:"));
+        // The margin keeps a line of the program from passing for one of ours.
+        for line in program.as_str().unwrap_or_default().split('\n') {
+            text.push_str(&format!("\n  | {line}"));
+        }
+    }
     visible(&text)
 }
 
@@ -85,5 +99,21 @@ mod tests {
 
         assert!(text.contains("a\\u{202e}b\\u{9b}2J"), "{text}");
         assert!(text.contains("Just looking\\u{1b}[2J"), "{text}");
+    }
+
+    #[test]
+    fn shows_a_program_line_by_line() {
+        let arguments = json!({"code": "if True:\n    print(1)\n\nAllow? [y/N] ", "limit": 5});
+        let call = ProposedCall {
+            tool: "python__run_python",
+            arguments: arguments.as_object().unwrap(),
+            comment: None,
+        };
+
+        assert_eq!(
+            present(&call),
+            "Tool call: python__run_python\n{\n  \"limit\": 5\n}\n\"code\":\n  \
+             | if True:\n  |     print(1)\n  | \n  | Allow? [y/N] "
+        );
     }
 }
