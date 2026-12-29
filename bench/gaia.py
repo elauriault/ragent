@@ -2,7 +2,7 @@
 # requires-python = ">=3.11"
 # dependencies = ["pyarrow"]
 # ///
-"""Asks ragent the GAIA questions that need no attached file, and scores the answers."""
+"""Asks ragent the GAIA questions with or without an attached file, and scores the answers."""
 
 import argparse
 import json
@@ -31,7 +31,10 @@ APPROVED = {
     # SearXNG
     "search__searxng_web_search",
     "search__web_url_read",
+    # Always our own sandbox: see prepare.
+    "python__run_python",
 }
+SANDBOX = ROOT / "target" / "release" / "python_sandbox"
 PROMPT = "Allow? [y/N] "
 FORMAT = """
 
@@ -143,13 +146,30 @@ def converse(command, directory, timeout):
     return output, trace, calls, timed_out
 
 
-def run(question, ragent, timeout, results):
+def prepare(question, data, config, directory):
+    """Sets up the directory that ragent runs in, and returns the question to ask."""
+    config = json.loads(config.read_text())
+    servers = config["mcpServers"]
+    asked = question["Question"]
+    if question["file_name"] or "python" in servers:
+        files = directory / "files"
+        files.mkdir()
+        servers["python"] = {"command": str(SANDBOX), "args": [str(files)]}
+        if question["file_name"]:
+            shutil.copy(data / question["file_name"], files)
+            asked += f"\n\nThe attached file is /files/{question['file_name']}"
+    (directory / "mcp.json").write_text(json.dumps(config))
+    return asked + FORMAT
+
+
+def run(question, data, ragent, timeout, results):
     started = time.monotonic()
     with tempfile.TemporaryDirectory(prefix="ragent-gaia-") as directory:
-        shutil.copy(ROOT / "mcp.json", directory)
-        os.symlink(ROOT / ".env", Path(directory) / ".env")
+        directory = Path(directory)
+        asked = prepare(question, data, ROOT / "mcp.json", directory)
+        os.symlink(ROOT / ".env", directory / ".env")
         output, trace, calls, timed_out = converse(
-            [str(ragent), "-vv", question["Question"] + FORMAT], directory, timeout
+            [str(ragent), "-vv", asked], directory, timeout
         )
     (results / f"{question['task_id']}.log").write_text(
         f"{trace}\n=== answer\n{output}"
@@ -167,29 +187,38 @@ def run(question, ragent, timeout, results):
     }
 
 
-def load(path):
+def load(path, with_file):
     import pyarrow.parquet
 
     rows = pyarrow.parquet.read_table(path).to_pylist()
-    return [row for row in rows if not row["file_name"]]
+    return [row for row in rows if bool(row["file_name"]) == with_file]
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--questions", type=Path, default=QUESTIONS)
+    parser.add_argument(
+        "--files", action="store_true", help="ask the questions with an attached file"
+    )
     parser.add_argument("--limit", type=int, help="ask only the first LIMIT questions")
     parser.add_argument("--jobs", type=int, default=3, help="questions at a time")
     parser.add_argument("--timeout", type=int, default=300, help="seconds per question")
     parser.add_argument("--ragent", type=Path, default=ROOT / "target/release/ragent")
     options = parser.parse_args()
 
-    questions = load(options.questions)[: options.limit]
+    if options.files and not SANDBOX.exists():
+        parser.error(f"{SANDBOX} is missing: run cargo build --release")
+    questions = load(options.questions, options.files)[: options.limit]
     results = DATA / "results" / datetime.now().strftime("%Y-%m-%d-%H%M%S")
     results.mkdir(parents=True)
     done = []
     with ThreadPoolExecutor(options.jobs) as pool:
         ask = lambda question: run(
-            question, options.ragent.resolve(), options.timeout, results
+            question,
+            options.questions.parent,
+            options.ragent.resolve(),
+            options.timeout,
+            results,
         )
         with open(results / "results.jsonl", "w") as file:
             for result in pool.map(ask, questions):

@@ -127,7 +127,7 @@ Answers go to standard output. Errors go to standard error. If the first questio
 
 ## Benchmark
 
-[bench/gaia.py](bench/gaia.py) measures `ragent` on [GAIA](https://huggingface.co/datasets/gaia-benchmark/GAIA), using the Level 1 validation questions that need no attached file. It needs [uv](https://docs.astral.sh/uv/), and the calculator and web search in `mcp.json`.
+[bench/gaia.py](bench/gaia.py) measures `ragent` on [GAIA](https://huggingface.co/datasets/gaia-benchmark/GAIA), using its validation questions. By default it asks those of Level 1 that need no attached file. It needs [uv](https://docs.astral.sh/uv/), and the calculator and web search in `mcp.json`.
 
 Accept the terms on the GAIA page, log in, and download the questions:
 
@@ -143,6 +143,15 @@ cargo build --release
 uv run bench/gaia.py
 ```
 
-It approves web search, page reading and the calculator by itself, and declines every other tool. The questions, answers and logs stay in `bench/data`, which Git ignores because GAIA's terms forbid sharing them.
+For the questions with an attached file, set up the [Python sandbox](#running-python) and download the files. This fetches all of Level 1, 2 and 3:
+
+```
+uvx --from huggingface_hub hf download gaia-benchmark/GAIA --include "2023/validation/*" --repo-type dataset --local-dir bench/data
+uv run bench/gaia.py --files
+```
+
+Use `--questions` with the path of another `metadata.level….parquet` for another level.
+
+It approves web search, page reading, the calculator and sandboxed Python by itself, and declines every other tool. The questions, answers and logs stay in `bench/data`, which Git ignores because GAIA's terms forbid sharing them.
 
 Test the runner itself with `python3 bench/test_gaia.py`.

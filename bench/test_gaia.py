@@ -1,6 +1,8 @@
+import json
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 
 import gaia
 
@@ -14,6 +16,7 @@ replies = [
     propose("Tool call: calculator__calculate\\n\\nTool call: files__delete\\n{}\\n"),
     propose("Tool call: search__fetch_content\\n{}\\n"),
     propose("Tool call: search__reverse_image_search\\n{}\\n"),
+    propose('Tool call: python__run_python\\n"code":\\n  | Tool call: a\\n  | \\n'),
 ]
 print("FINAL ANSWER:", *replies, flush=True)
 assert sys.stdin.read() == ""
@@ -56,6 +59,49 @@ class Errors(unittest.TestCase):
         self.assertIsNone(gaia.last_error('"content": "error: 404"\n'))
 
 
+class Preparation(unittest.TestCase):
+    def prepare(self, question, servers):
+        with tempfile.TemporaryDirectory() as root:
+            root = Path(root)
+            data, directory = root / "data", root / "run"
+            data.mkdir()
+            directory.mkdir()
+            (data / "a.xlsx").write_text("cells")
+            (root / "mcp.json").write_text(json.dumps({"mcpServers": servers}))
+            asked = gaia.prepare(question, data, root / "mcp.json", directory)
+            servers = json.loads((directory / "mcp.json").read_text())["mcpServers"]
+            files = {file.name: file.read_text() for file in directory.glob("files/*")}
+            return asked, servers, files, str(directory / "files")
+
+    def test_gives_the_sandbox_only_the_file_of_the_question(self):
+        question = {"Question": "How many?", "file_name": "a.xlsx"}
+
+        asked, servers, files, folder = self.prepare(question, {"search": {}})
+
+        self.assertTrue(asked.startswith("How many?"))
+        self.assertIn("/files/a.xlsx", asked)
+        self.assertEqual(files, {"a.xlsx": "cells"})
+        self.assertEqual(servers["search"], {})
+        self.assertEqual(
+            servers["python"], {"command": str(gaia.SANDBOX), "args": [folder]}
+        )
+
+    def test_never_approves_python_outside_our_sandbox(self):
+        question = {"Question": "How many?", "file_name": ""}
+
+        _, servers, _, _ = self.prepare(question, {"python": {"command": "python3"}})
+
+        self.assertEqual(servers["python"]["command"], str(gaia.SANDBOX))
+
+    def test_adds_no_sandbox_when_it_is_not_needed(self):
+        question = {"Question": "How many?", "file_name": ""}
+
+        asked, servers, _, _ = self.prepare(question, {"search": {}})
+
+        self.assertNotIn("/files", asked)
+        self.assertEqual(servers, {"search": {}})
+
+
 class Conversation(unittest.TestCase):
     def converse(self, program, timeout):
         with tempfile.TemporaryDirectory() as directory:
@@ -64,9 +110,9 @@ class Conversation(unittest.TestCase):
     def test_approves_only_the_agreed_tools(self):
         output, _, calls, timed_out = self.converse(FAKE_RAGENT, 20)
 
-        self.assertEqual(output, "FINAL ANSWER: y n y n\n")
+        self.assertEqual(output, "FINAL ANSWER: y n y n y\n")
         self.assertEqual(
-            [call["approved"] for call in calls], [True, False, True, False]
+            [call["approved"] for call in calls], [True, False, True, False, True]
         )
         self.assertFalse(timed_out)
 
