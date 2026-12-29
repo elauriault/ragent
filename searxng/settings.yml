@@ -8,3 +8,10 @@ search:
 
 server:
   limiter: false
+
+# Free engines that are off by default. With several, one that blocks us matters less.
+engines:
+  - name: yahoo
+    disabled: false
+  - name: mwmbl
+    disabled: false
