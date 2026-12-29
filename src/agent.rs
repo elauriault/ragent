@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::io;
 use std::time::Duration;
 
@@ -34,6 +34,10 @@ pub enum AgentError {
     #[error("stopped: no answer after {MAX_STEPS} steps")]
     TooManySteps,
 }
+
+/// The tool and arguments of each call made for one message of the user, and the position
+/// of its result in the conversation.
+type CallsMade = HashMap<(String, String), usize>;
 
 /// A tool call the model wants to make, as presented to the user.
 pub struct ProposedCall<'a> {
@@ -103,7 +107,7 @@ impl<A: Approver> Agent<A> {
     }
 
     async fn work(&mut self) -> Result<String, AgentError> {
-        let mut made = HashSet::new();
+        let mut made = CallsMade::new();
         for _ in 0..MAX_STEPS {
             let (reasoning, comment, calls) = match self.ask_model(ToolChoice::Auto).await? {
                 Reply::Answer(answer) => return Ok(self.conclude(answer)),
@@ -139,12 +143,43 @@ impl<A: Approver> Agent<A> {
                     tool_call_id: call.id,
                     content,
                 });
+                self.drop_old_images(&mut made);
             }
             if let Some(reason) = repeated {
                 return self.answer_without_tools(reason).await;
             }
         }
         self.answer_without_tools(AgentError::TooManySteps).await
+    }
+
+    /// Keeps the latest images, as many as the model accepts in one request.
+    fn drop_old_images(&mut self, made: &mut CallsMade) {
+        let max = self.config.max_images;
+        let note = match max {
+            0 => "\n[an image was left out, because you cannot see images]".to_string(),
+            _ => format!(
+                "\n[an image was removed, because only the last {max} images are kept: \
+                 repeat the call if you need it again]"
+            ),
+        };
+        let mut room = max;
+        for (position, message) in self.messages.iter_mut().enumerate().rev() {
+            let Message::Tool { content, .. } = message else {
+                continue;
+            };
+            let excess = content.images.len().saturating_sub(room);
+            room = room.saturating_sub(content.images.len());
+            if excess == 0 {
+                continue;
+            }
+            content.images.drain(..excess);
+            if !content.text.contains(&note) {
+                content.text.push_str(&note);
+            }
+            if max > 0 {
+                made.retain(|_, result| *result != position);
+            }
+        }
     }
 
     /// Gives the model one last turn to answer, and fails for this reason if it does not.
@@ -223,7 +258,7 @@ impl<A: Approver> Agent<A> {
         &self,
         call: &FunctionCall,
         comment: Option<&str>,
-        made: &mut HashSet<(String, String)>,
+        made: &mut CallsMade,
     ) -> Result<ToolResult, AgentError> {
         let arguments = parse_arguments(&call.arguments);
         // Compare parsed arguments, so that a change in spacing is still a repeat.
@@ -231,9 +266,11 @@ impl<A: Approver> Agent<A> {
             Some(arguments) => Value::Object(arguments.clone()).to_string(),
             None => call.arguments.clone(),
         };
-        if !made.insert((call.name.clone(), key)) {
+        let key = (call.name.clone(), key);
+        if made.contains_key(&key) {
             return Err(AgentError::RepeatedCall(call.name.clone()));
         }
+        made.insert(key, self.messages.len());
 
         if !self.tools.contains(&call.name) {
             return Ok(format!("Error: there is no tool named {}.", call.name).into());

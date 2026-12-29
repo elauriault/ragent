@@ -39,7 +39,7 @@ cp mcp.example.json mcp.json
 cargo run -- "Use your tool to add 1234 and 5678"
 ```
 
-If a tool returns PNG, JPEG, GIF or WebP images, the model sees them, provided that it supports images.
+If a tool returns PNG, JPEG, GIF or WebP images, the model sees them. It gets at most the last 8 images, since servers limit how many they accept. Set `AGENT_MAX_IMAGES` in `.env` to change that, or to 0 for a model that does not support images.
 
 What the servers log goes to `mcp.log`, which is replaced on each start.
 

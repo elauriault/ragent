@@ -139,6 +139,71 @@ fn asks_for_a_best_answer_after_an_image() {
     assert_eq!(result[1]["type"], "image_url");
 }
 
+/// The images and texts of the tool results in the next request.
+fn pictures_sent(server: &MockServer) -> (usize, Vec<String>) {
+    let body = server.request().body;
+    let messages = body["messages"].as_array().unwrap().iter();
+    let mut images = 0;
+    let mut texts = Vec::new();
+    for message in messages.filter(|message| message["role"] == "tool") {
+        match message["content"].as_array() {
+            Some(parts) => {
+                texts.push(parts[0]["text"].as_str().unwrap().to_string());
+                images += parts.len() - 1;
+            }
+            None => texts.push(message["content"].as_str().unwrap().to_string()),
+        }
+    }
+    (images, texts)
+}
+
+#[test]
+fn keeps_only_the_latest_images_and_lets_the_model_get_one_again() {
+    let first_nine: Vec<_> = (1..=9).map(picture).collect();
+    let replies = vec![
+        calls(&first_nine),
+        calls(&[picture(1)]),
+        calls(&[picture(1)]),
+        answer(),
+    ];
+    let server = MockServer::replying_in_turn(replies);
+    let directory = directory_with_demo_server("many_images");
+
+    converse(&directory, &server, &"y\n".repeat(10));
+
+    server.request();
+    let (images, texts) = pictures_sent(&server);
+    assert_eq!(images, 8);
+    assert!(texts[0].contains("only the last 8 images"), "{texts:?}");
+    assert_eq!(texts[1], "Picture 2");
+
+    let (images, texts) = pictures_sent(&server);
+    assert_eq!(images, 8);
+    assert_eq!(texts[9], "Picture 1");
+    assert!(texts[1].contains("only the last 8 images"), "{texts:?}");
+
+    // This time the image is still there, so the call is a repeat.
+    let (_, texts) = pictures_sent(&server);
+    assert!(texts[10].contains("Not run"), "{texts:?}");
+}
+
+#[test]
+fn sends_no_images_to_a_model_that_cannot_see_them() {
+    let replies = vec![calls(&[picture(1)]), calls(&[picture(1)]), answer()];
+    let server = MockServer::replying_in_turn(replies);
+    let directory = directory_with_demo_server("no_images");
+    fs::write(directory.join(".env"), "AGENT_MAX_IMAGES=0").unwrap();
+
+    converse(&directory, &server, "y\n");
+
+    server.request();
+    let (images, texts) = pictures_sent(&server);
+    assert_eq!(images, 0);
+    assert!(texts[0].contains("you cannot see images"), "{texts:?}");
+    let (_, texts) = pictures_sent(&server);
+    assert!(texts[1].contains("Not run"), "{texts:?}");
+}
+
 #[test]
 fn reminds_the_model_of_its_reasoning_until_it_has_answered() {
     let mut replies = Vec::new();

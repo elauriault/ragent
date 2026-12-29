@@ -318,6 +318,7 @@ mod tests {
             base_url: format!("http://{}/v1", silent.local_addr().unwrap()),
             model: "test-model".to_string(),
             api_key: None,
+            max_images: 0,
         };
 
         let result = complete(

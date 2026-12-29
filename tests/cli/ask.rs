@@ -336,3 +336,17 @@ fn tells_the_model_when_the_conversation_started() {
     let expected = format!("This conversation started on {}", stdout(&today).trim());
     assert!(instructions.contains(&expected), "{instructions}");
 }
+
+#[test]
+fn explains_an_invalid_number_of_images() {
+    let output = ragent(
+        &["What is BGP?"],
+        &[
+            ("AGENT_BASE_URL", "http://127.0.0.1:1"),
+            ("AGENT_MODEL", "test-model"),
+            ("AGENT_MAX_IMAGES", "many"),
+        ],
+    );
+
+    assert_fails_with(&output, "AGENT_MAX_IMAGES is not a whole number");
+}

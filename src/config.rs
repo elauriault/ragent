@@ -6,11 +6,15 @@ use std::io;
 use thiserror::Error;
 
 const ENV_FILE: &str = ".env";
+const MAX_IMAGES: &str = "AGENT_MAX_IMAGES";
+const DEFAULT_MAX_IMAGES: usize = 8;
 
 pub struct Config {
     pub base_url: String,
     pub model: String,
     pub api_key: Option<String>,
+    /// How many images the model accepts in one request.
+    pub max_images: usize,
 }
 
 #[derive(Debug, Error)]
@@ -22,6 +26,8 @@ pub enum ConfigError {
     // Holds only the line number: the line itself may contain the API key.
     #[error("{ENV_FILE} line {0} is not in the form NAME=value")]
     MalformedLine(usize),
+    #[error("{0} is not a whole number")]
+    NotANumber(&'static str),
 }
 
 impl Config {
@@ -36,12 +42,19 @@ impl Config {
                 .filter(|value| !value.is_empty())
         };
         let api_key = optional("AGENT_API_KEY");
+        let max_images = match optional(MAX_IMAGES) {
+            Some(number) => number
+                .parse()
+                .map_err(|_| ConfigError::NotANumber(MAX_IMAGES))?,
+            None => DEFAULT_MAX_IMAGES,
+        };
         let mut required = |name| optional(name).ok_or(ConfigError::Missing(name));
 
         Ok(Self {
             base_url: required("AGENT_BASE_URL")?,
             model: required("AGENT_MODEL")?,
             api_key,
+            max_images,
         })
     }
 }
