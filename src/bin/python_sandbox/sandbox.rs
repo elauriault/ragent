@@ -17,6 +17,10 @@ const TIME_LIMIT: Duration = Duration::from_secs(60);
 /// this must stay below the time that ragent waits for a tool.
 const GRACE: Duration = Duration::from_secs(20);
 const MAX_OUTPUT_BYTES: usize = 20_000;
+/// Enough for a few images, which `show_images.py` has made smaller.
+const MAX_IMAGE_BYTES: u64 = 8_000_000;
+/// Runs after the program, in the same container.
+const SHOW_IMAGES: &str = include_str!("show_images.py");
 
 // Exit codes: of `docker run` when it could not start the container, of `timeout` when the
 // time was up, and of a program that was killed.
@@ -60,6 +64,20 @@ pub struct Sandbox {
     grace: Duration,
 }
 
+/// What a program printed, and the images it saved to show them.
+#[derive(Debug)]
+pub struct Output {
+    pub text: String,
+    pub images: Vec<Image>,
+}
+
+#[derive(Debug)]
+pub struct Image {
+    pub media_type: String,
+    /// In base64.
+    pub data: String,
+}
+
 enum End {
     Exited(ExitStatus),
     TooMuchOutput,
@@ -86,13 +104,15 @@ impl Sandbox {
             "Run a Python program and return what it prints. Every run starts afresh, without \
              network access, and may take {} seconds. Besides the standard library, it has \
              pandas, openpyxl, pypdf, python-docx, python-pptx, pillow and sympy. It can write \
-             temporary files in /tmp.{files}",
+             temporary files in /tmp. To see an image, such as a picture, a chart or an enlarged \
+             part of one, let the program save it as /tmp/show.png, or as /tmp/show1.png and so \
+             on for up to 4 images.{files}",
             self.time_limit.as_secs()
         )
     }
 
-    /// Returns what the program printed, with a note if it did not end well.
-    pub async fn run(&self, code: &str) -> Result<String, SandboxError> {
+    /// Returns what the program printed, with a note if it did not end well, and its images.
+    pub async fn run(&self, code: &str) -> Result<Output, SandboxError> {
         static RUNS: AtomicUsize = AtomicUsize::new(0);
         let run = RUNS.fetch_add(1, Ordering::Relaxed);
         let name = format!("ragent-python-{}-{run}", process::id());
@@ -100,18 +120,23 @@ impl Sandbox {
         let started = Instant::now();
         let mut container = self.start(&name)?;
         let mut output = Vec::new();
+        let mut shown = Vec::new();
         let finished = time::timeout(
             self.time_limit + self.grace,
-            exchange(&mut container, code, &mut output),
+            exchange(&mut container, code, &mut output, &mut shown),
         )
         .await;
+        let (images, mut notes) = read_shown(&shown);
         let note = match finished {
             Ok(end) => match end? {
                 End::Exited(status) => match status.code() {
-                    Some(0) if output.is_empty() => Some("the program printed nothing".to_string()),
+                    Some(0) if output.is_empty() && notes.is_empty() => {
+                        Some("the program printed nothing".to_string())
+                    }
                     Some(0) => None,
                     Some(NOT_STARTED) if output.is_empty() => {
-                        return Err(SandboxError::NotStarted(complaint(&mut container).await?));
+                        let complaint = String::from_utf8_lossy(&shown).trim().to_string();
+                        return Err(SandboxError::NotStarted(complaint));
                     }
                     Some(TIME_UP) => Some(self.time_is_up()),
                     // A program that ignores the request to stop is killed.
@@ -135,19 +160,26 @@ impl Sandbox {
             }
         };
         let mut text = String::from_utf8_lossy(&output).into_owned();
-        if let Some(note) = note {
-            if !text.is_empty() && !text.ends_with('\n') {
-                text.push('\n');
-            }
-            text.push_str(&format!("[{note}]"));
+        notes.extend(note);
+        if !notes.is_empty() && !text.is_empty() && !text.ends_with('\n') {
+            text.push('\n');
         }
-        Ok(text)
+        let notes: Vec<_> = notes.iter().map(|note| format!("[{note}]")).collect();
+        text.push_str(&notes.join("\n"));
+        Ok(Output { text, images })
     }
 
     fn start(&self, name: &str) -> io::Result<Child> {
         // The limit also holds inside, so that the container ends even if this server is gone.
+        // The images go to standard error, apart from what the program prints.
         let limited = format!(
-            "exec timeout --kill-after=1 {} python -u - 2>&1",
+            "timeout --kill-after=1 {} python -u - 2>&1
+            status=$?
+            if ls /tmp/show* >/dev/null 2>&1; then
+                timeout --kill-after=1 10 python -I -c \"$0\" >&2 2>/dev/null ||
+                    echo 'problem:the images could not be read' >&2
+            fi
+            exit $status",
             self.time_limit.as_secs()
         );
         let mut command = Command::new(&self.docker);
@@ -178,7 +210,7 @@ impl Sandbox {
             }
         }
         command
-            .args([IMAGE, "sh", "-c", &limited])
+            .args([IMAGE, "sh", "-c", &limited, SHOW_IMAGES])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -203,30 +235,84 @@ impl Sandbox {
     }
 }
 
-async fn exchange(container: &mut Child, code: &str, output: &mut Vec<u8>) -> io::Result<End> {
-    let (Some(mut stdin), Some(stdout)) = (container.stdin.take(), container.stdout.take()) else {
+/// Why the exchange with a container ended before the container did.
+#[derive(Debug, Error)]
+enum Halt {
+    #[error("too much output")]
+    TooMuchOutput,
+    #[error(transparent)]
+    Failed(#[from] io::Error),
+}
+
+async fn exchange(
+    container: &mut Child,
+    code: &str,
+    output: &mut Vec<u8>,
+    shown: &mut Vec<u8>,
+) -> io::Result<End> {
+    let (Some(mut stdin), Some(stdout), Some(stderr)) = (
+        container.stdin.take(),
+        container.stdout.take(),
+        container.stderr.take(),
+    ) else {
         return Err(io::Error::other("the container has no input or output"));
     };
     let send = async move {
         // A container that did not start takes no input, and its exit code says so.
         let _ = stdin.write_all(code.as_bytes()).await;
+        drop(stdin);
+        Ok(())
     };
-    let mut limited = stdout.take(MAX_OUTPUT_BYTES as u64 + 1);
-    let (_, received) = tokio::join!(send, limited.read_to_end(output));
-    received?;
-    if output.len() > MAX_OUTPUT_BYTES {
-        return Ok(End::TooMuchOutput);
+    let receive = async {
+        let mut limited = stdout.take(MAX_OUTPUT_BYTES as u64 + 1);
+        limited.read_to_end(output).await?;
+        if output.len() > MAX_OUTPUT_BYTES {
+            return Err(Halt::TooMuchOutput);
+        }
+        Ok(())
+    };
+    let receive_shown = async {
+        let mut limited = stderr.take(MAX_IMAGE_BYTES);
+        limited.read_to_end(shown).await?;
+        // The container cannot end while it still has something to write.
+        tokio::io::copy(&mut limited.into_inner(), &mut tokio::io::sink()).await?;
+        Ok(())
+    };
+    match tokio::try_join!(send, receive, receive_shown) {
+        Ok(_) => Ok(End::Exited(container.wait().await?)),
+        Err(Halt::TooMuchOutput) => Ok(End::TooMuchOutput),
+        Err(Halt::Failed(error)) => Err(error),
     }
-    Ok(End::Exited(container.wait().await?))
 }
 
-/// What Docker itself had to say, since the program's own errors are part of its output.
-async fn complaint(container: &mut Child) -> io::Result<String> {
-    let mut text = String::new();
-    if let Some(mut stderr) = container.stderr.take() {
-        stderr.read_to_string(&mut text).await?;
+/// Reads the lines printed by `show_images.py`. Others are from Docker itself.
+fn read_shown(shown: &[u8]) -> (Vec<Image>, Vec<String>) {
+    let mut images = Vec::new();
+    let mut notes = Vec::new();
+    let shown = String::from_utf8_lossy(shown);
+    for line in shown.split_inclusive('\n') {
+        // Without it, the rest of the line is missing.
+        let Some(line) = line.strip_suffix('\n') else {
+            break;
+        };
+        if let Some((media_type, data)) = line
+            .strip_prefix("image:")
+            .and_then(|image| image.split_once(':'))
+        {
+            images.push(Image {
+                media_type: media_type.to_string(),
+                data: data.to_string(),
+            });
+        } else if let Some(problem) = line.strip_prefix("problem:") {
+            notes.push(problem.to_string());
+        }
     }
-    Ok(text.trim().to_string())
+    match images.len() {
+        0 => {}
+        1 => notes.push("1 image shown".to_string()),
+        count => notes.push(format!("{count} images shown, in the order of their names")),
+    }
+    (images, notes)
 }
 
 #[cfg(test)]
@@ -253,19 +339,54 @@ mod tests {
 
     #[tokio::test]
     async fn returns_what_the_program_prints() {
-        assert_eq!(sandbox().run("echo hello").await.unwrap(), "hello\n");
+        let output = sandbox().run("echo hello").await.unwrap();
+
+        assert_eq!(output.text, "hello\n");
+        assert!(output.images.is_empty());
     }
 
     #[tokio::test]
     async fn says_when_the_program_printed_nothing() {
-        let output = sandbox().run("true").await.unwrap();
+        let output = sandbox().run("true").await.unwrap().text;
 
         assert_eq!(output, "[the program printed nothing]");
     }
 
     #[tokio::test]
+    async fn returns_the_images_the_program_saved() {
+        let code = "
+            echo 'WARNING: from Docker itself' >&2
+            echo 'image:image/png:aGk=' >&2
+            echo 'problem:cannot show b' >&2
+            echo 'image:image/jpeg:aG8=' >&2";
+
+        let output = sandbox().run(code).await.unwrap();
+
+        assert_eq!(
+            output.text,
+            "[cannot show b]\n[2 images shown, in the order of their names]"
+        );
+        let images: Vec<_> = output
+            .images
+            .iter()
+            .map(|image| (image.media_type.as_str(), image.data.as_str()))
+            .collect();
+        assert_eq!(images, [("image/png", "aGk="), ("image/jpeg", "aG8=")]);
+    }
+
+    #[tokio::test]
+    async fn drops_an_image_that_did_not_arrive_whole() {
+        let code = "printf 'image:image/png:' >&2; head -c 9000000 /dev/zero | tr '\\0' A >&2";
+
+        let output = sandbox().run(code).await.unwrap();
+
+        assert!(output.images.is_empty());
+        assert_eq!(output.text, "[the program printed nothing]");
+    }
+
+    #[tokio::test]
     async fn says_that_the_program_failed_after_what_it_printed() {
-        let output = sandbox().run("printf oops; exit 1").await.unwrap();
+        let output = sandbox().run("printf oops; exit 1").await.unwrap().text;
 
         assert_eq!(output, "oops\n[the program failed: exit status: 1]");
     }
@@ -274,7 +395,7 @@ mod tests {
     async fn kills_a_container_that_does_not_stop_in_time() {
         let code = format!("{PRINT_NAME}exec sleep 30");
 
-        let output = sandbox().run(&code).await.unwrap();
+        let output = sandbox().run(&code).await.unwrap().text;
 
         assert!(output.contains("more than 1 seconds"), "{output}");
         assert!(was_killed(&output));
@@ -287,8 +408,8 @@ mod tests {
             ..sandbox()
         };
 
-        let late = sandbox.run("sleep 1.1; exit 137").await.unwrap();
-        let early = sandbox.run("exit 137").await.unwrap();
+        let late = sandbox.run("sleep 1.1; exit 137").await.unwrap().text;
+        let early = sandbox.run("exit 137").await.unwrap().text;
 
         assert!(late.contains("more than 1 seconds"), "{late}");
         assert!(early.contains("too much memory"), "{early}");
@@ -298,7 +419,7 @@ mod tests {
     async fn kills_a_container_that_prints_too_much() {
         let code = format!("{PRINT_NAME}exec yes");
 
-        let output = sandbox().run(&code).await.unwrap();
+        let output = sandbox().run(&code).await.unwrap().text;
 
         assert!(output.contains("more than 20000 bytes"), "{output}");
         assert!(output.len() < MAX_OUTPUT_BYTES + 100);
@@ -325,7 +446,7 @@ mod tests {
             ..sandbox()
         };
 
-        let arguments = sandbox.run("echo $DOCKER_ARGS").await.unwrap();
+        let arguments = sandbox.run("echo $DOCKER_ARGS").await.unwrap().text;
 
         let mount = format!(
             "--mount type=bind,source={},target=/files,readonly --workdir /files",
@@ -337,7 +458,7 @@ mod tests {
 
     #[tokio::test]
     async fn shows_the_program_no_folder_unless_told_to() {
-        let arguments = sandbox().run("echo $DOCKER_ARGS").await.unwrap();
+        let arguments = sandbox().run("echo $DOCKER_ARGS").await.unwrap().text;
 
         assert!(!arguments.contains("--mount"), "{arguments}");
         assert!(!sandbox().description().contains("/files"));
@@ -353,7 +474,7 @@ mod tests {
 
     #[tokio::test]
     async fn isolates_the_program() {
-        let arguments = sandbox().run("echo $DOCKER_ARGS").await.unwrap();
+        let arguments = sandbox().run("echo $DOCKER_ARGS").await.unwrap().text;
 
         for expected in [
             "--network none",

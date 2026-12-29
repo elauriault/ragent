@@ -52,7 +52,16 @@ impl ServerHandler for SandboxServer {
             return Err(ErrorData::invalid_params(problem, None));
         };
         let result = match self.sandbox.run(code).await {
-            Ok(output) => CallToolResult::success(vec![ContentBlock::text(output)]),
+            Ok(output) => {
+                let mut content = vec![ContentBlock::text(output.text)];
+                content.extend(
+                    output
+                        .images
+                        .into_iter()
+                        .map(|image| ContentBlock::image(image.data, image.media_type)),
+                );
+                CallToolResult::success(content)
+            }
             Err(error) => CallToolResult::error(vec![ContentBlock::text(error.to_string())]),
         };
         Ok(result.into())

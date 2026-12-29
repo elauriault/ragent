@@ -1,7 +1,9 @@
 """Runs programs through the real server and Docker, to check that the sandbox holds."""
 
+import base64
 import json
 import os
+import struct
 import subprocess
 import tempfile
 import unittest
@@ -12,8 +14,8 @@ ROOT = Path(__file__).resolve().parent.parent
 SERVER = ROOT / "target" / "debug" / "python_sandbox"
 
 
-def run_python(code, *arguments):
-    """Starts a server, calls its tool once, and returns the text of the result."""
+def call_tool(code, *arguments):
+    """Starts a server, calls its tool once, and returns the content of the result."""
     client = {"name": "test", "version": "0"}
     start = {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": client}
     call = {"name": "run_python", "arguments": {"code": code}}
@@ -34,7 +36,11 @@ def run_python(code, *arguments):
         send(id=2, method="tools/call", params=call)
         reply = json.loads(server.stdout.readline())
         server.stdin.close()
-    return reply["result"]["content"][0]["text"]
+    return reply["result"]["content"]
+
+
+def run_python(code, *arguments):
+    return call_tool(code, *arguments)[0]["text"]
 
 
 class SandboxTest(unittest.TestCase):
@@ -85,6 +91,41 @@ open('new', 'w')
             self.assertEqual(os.listdir(folder), ["sales.xlsx"])
         self.assertTrue(output.startswith("['sales.xlsx']\n5\n"), output)
         self.assertIn("Read-only file system", output)
+
+    def test_shows_images_in_a_suitable_size(self):
+        code = """
+from PIL import Image
+Image.new('RGB', (30, 20), 'red').save('/tmp/show1.png')
+Image.effect_noise((3000, 1500), 90).save('/tmp/show2.tiff')
+Image.new('RGBA', (5, 5)).save('/tmp/show3.png')
+open('/tmp/show4.png', 'w').write('not an image')
+for name in 'ab':
+    Image.new('RGB', (1, 1)).save(f'/tmp/show5{name}.png')
+print('done')
+"""
+        text, *images = call_tool(code)
+        self.assertIn("done\n[cannot show '/tmp/show4.png'", text["text"])
+        self.assertIn("[only the first 4 images are shown, by name]", text["text"])
+        self.assertIn("[3 images shown", text["text"])
+        kinds = [image["mimeType"] for image in images]
+        self.assertEqual(kinds, ["image/png", "image/jpeg", "image/png"])
+        inspect = "import base64, io; from PIL import Image\n" + "".join(
+            f"i = Image.open(io.BytesIO(base64.b64decode({data!r}))); print(i.size, i.getpixel((0, 0)))\n"
+            for data in (images[0]["data"], images[2]["data"])
+        )
+        self.assertEqual(
+            run_python(inspect), "(30, 20) (255, 0, 0)\n(5, 5) (255, 255, 255)\n"
+        )
+        jpeg = base64.b64decode(images[1]["data"])
+        self.assertIn(struct.pack(">HH", 1024, 2048), jpeg)
+
+    def test_still_shows_an_image_after_a_failure(self):
+        code = (
+            "from PIL import Image\nImage.new('RGB', (1, 1)).save('/tmp/show.png')\n1/0"
+        )
+        text, image = call_tool(code)
+        self.assertIn("exit status: 1", text["text"])
+        self.assertEqual(image["type"], "image")
 
     def test_keeps_nothing_between_runs(self):
         run_python("open('/tmp/kept', 'w')")
