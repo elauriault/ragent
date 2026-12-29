@@ -59,13 +59,12 @@ It starts again with Docker until you stop it with `docker compose -f searxng/co
   "command": "npx",
   "args": ["-y", "mcp-searxng@2.15.0"],
   "env": {
-    "SEARXNG_URL": "http://127.0.0.1:8888",
-    "SEARXNG_LITE_TOOLS": "true"
+    "SEARXNG_URL": "http://127.0.0.1:8888"
   }
 }
 ```
 
-`SEARXNG_LITE_TOOLS` shortens the tool descriptions, which are sent with every request.
+The model can then read a long page in parts, or only one section of it. Setting `SEARXNG_LITE_TOOLS` to `"true"` takes that away, but makes every request about 2,500 tokens shorter.
 
 The engines it uses are set in [searxng/settings.yml](searxng/settings.yml). Restart it after a change. Free engines may block a machine for a while after many searches.
 
