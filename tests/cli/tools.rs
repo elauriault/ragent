@@ -207,9 +207,66 @@ fn gives_servers_their_own_settings_but_not_the_api_key() {
 }
 
 #[test]
-fn stops_when_the_model_repeats_a_call() {
+fn asks_for_a_best_answer_when_the_model_repeats_a_call() {
+    let add = |a| ("demo__add", json!({"a": a, "b": 3}));
+    let replies = vec![
+        calls(&[add(2)]),
+        calls(&[add(2), add(7)]),
+        answer(),
+        answer(),
+    ];
+    let server = MockServer::replying_in_turn(replies);
+    let directory = directory_with_demo_server("repeats_then_answers");
+
+    let output = converse(&directory, &server, "y\nWhich port?\n");
+
+    assert_eq!(
+        stdout(&output),
+        "A routing protocol.\nA routing protocol.\n"
+    );
+    assert_eq!(server_log(&directory).matches("running add").count(), 1);
+    assert_eq!(server.request().body.get("tool_choice"), None);
+    assert_eq!(server.request().body.get("tool_choice"), None);
+    let last_turn = server.request().body;
+    assert_eq!(last_turn["tool_choice"], "none");
+    let messages = last_turn["messages"].as_array().unwrap();
+    let [.., repeated, skipped] = messages.as_slice() else {
+        panic!("expected two results in: {messages:?}");
+    };
+    assert!(repeated["content"].as_str().unwrap().contains("Not run"));
+    let skipped = skipped["content"].as_str().unwrap();
+    assert!(skipped.contains("Not run"));
+    assert!(skipped.contains("Answer now"));
+    assert_eq!(server.request().body.get("tool_choice"), None);
+}
+
+#[test]
+fn asks_for_a_best_answer_after_too_many_steps() {
+    let mut replies: Vec<_> = (0..10)
+        .map(|a| calls(&[("demo__add", json!({"a": a, "b": 0}))]))
+        .collect();
+    replies.push(answer());
+    let server = MockServer::replying_in_turn(replies);
+    let directory = directory_with_demo_server("many_steps_then_answers");
+
+    let output = converse(&directory, &server, &"y\n".repeat(10));
+
+    assert_eq!(stdout(&output), "A routing protocol.\n");
+    for _ in 0..10 {
+        server.request();
+    }
+    let last_turn = server.request().body;
+    assert_eq!(last_turn["tool_choice"], "none");
+    let result = last_turn["messages"].as_array().unwrap().last().unwrap();
+    let result = result["content"].as_str().unwrap();
+    assert!(result.starts_with("9"), "{result}");
+    assert!(result.contains("Answer now"), "{result}");
+}
+
+#[test]
+fn stops_when_the_model_repeats_a_call_and_still_does_not_answer() {
     let call = calls(&[("demo__add", json!({"a": 2, "b": 3}))]);
-    let server = MockServer::replying_in_turn(vec![call.clone(), call]);
+    let server = MockServer::replying_in_turn(vec![call.clone(), call.clone(), call]);
 
     let directory = directory_with_demo_server("repeats");
 

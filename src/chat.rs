@@ -93,12 +93,27 @@ enum FunctionKind {
     Function,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ToolChoice {
+    Auto,
+    None,
+}
+
+impl ToolChoice {
+    fn is_auto(&self) -> bool {
+        *self == Self::Auto
+    }
+}
+
 #[derive(Serialize)]
 struct ChatRequest<'a> {
     model: &'a str,
     messages: &'a [Message],
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
     tools: &'a [ToolDefinition],
+    #[serde(skip_serializing_if = "ToolChoice::is_auto")]
+    tool_choice: ToolChoice,
     stream: bool,
     stream_options: StreamOptions,
 }
@@ -137,6 +152,7 @@ pub async fn complete(
     config: &Config,
     messages: &[Message],
     tools: &[ToolDefinition],
+    tool_choice: ToolChoice,
     timeout: Duration,
     trace: &mut Trace,
 ) -> Result<Reply, ChatError> {
@@ -150,6 +166,7 @@ pub async fn complete(
         model: &config.model,
         messages,
         tools,
+        tool_choice,
         stream: true,
         stream_options: StreamOptions {
             include_usage: true,
@@ -225,6 +242,7 @@ mod tests {
             &config,
             &[],
             &[],
+            ToolChoice::Auto,
             Duration::from_millis(100),
             &mut Trace::new(Verbosity::Quiet),
         )

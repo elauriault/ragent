@@ -5,7 +5,7 @@ use std::time::Duration;
 use serde_json::{Map, Value};
 use thiserror::Error;
 
-use crate::chat::{self, ChatError, FunctionCall, Message, Reply};
+use crate::chat::{self, ChatError, FunctionCall, Message, Reply, ToolChoice};
 use crate::clock;
 use crate::config::Config;
 use crate::mcp::ToolBox;
@@ -14,6 +14,11 @@ use crate::trace::Trace;
 const SYSTEM_PROMPT: &str = include_str!("../prompts/system.md");
 const TOOLS_PROMPT: &str = include_str!("../prompts/tools.md");
 const MAX_STEPS: usize = 10;
+const REPEATED: &str = "Not run: you already made this exact call. Its result is above.";
+const SKIPPED: &str = "Not run.";
+const LAST_TURN: &str = "\n\nYou cannot use tools again until the user's next message. \
+    Answer now with what you have found. Say what you could not confirm, \
+    and do not present a guess as a fact.";
 const DECLINED: &str = "The user declined this call, so it was not run.";
 
 #[derive(Debug, Error)]
@@ -98,41 +103,73 @@ impl<A: Approver> Agent<A> {
     async fn work(&mut self) -> Result<String, AgentError> {
         let mut made = HashSet::new();
         for _ in 0..MAX_STEPS {
-            let definitions = self.tools.definitions();
-            match chat::complete(
-                &self.config,
-                &self.messages,
-                definitions,
-                self.timeout,
-                &mut self.trace,
-            )
-            .await?
-            {
-                Reply::Answer(answer) => {
-                    self.messages.push(Message::Assistant {
-                        content: Some(answer.clone()),
-                        tool_calls: Vec::new(),
-                    });
-                    return Ok(answer);
-                }
-                Reply::ToolCalls { comment, calls } => {
-                    self.messages.push(Message::Assistant {
-                        content: comment.clone(),
-                        tool_calls: calls.clone(),
-                    });
-                    for call in calls {
-                        let content = self
-                            .run(&call.function, comment.as_deref(), &mut made)
-                            .await?;
-                        self.messages.push(Message::Tool {
-                            tool_call_id: call.id,
-                            content,
-                        });
+            let (comment, calls) = match self.ask_model(ToolChoice::Auto).await? {
+                Reply::Answer(answer) => return Ok(self.conclude(answer)),
+                Reply::ToolCalls { comment, calls } => (comment, calls),
+            };
+            self.messages.push(Message::Assistant {
+                content: comment.clone(),
+                tool_calls: calls.clone(),
+            });
+            let mut repeated = None;
+            for call in calls {
+                let content = if repeated.is_some() {
+                    SKIPPED.to_string()
+                } else {
+                    match self
+                        .run(&call.function, comment.as_deref(), &mut made)
+                        .await
+                    {
+                        Err(error @ AgentError::RepeatedCall(_)) => {
+                            repeated = Some(error);
+                            REPEATED.to_string()
+                        }
+                        result => result?,
                     }
-                }
+                };
+                // The API requires a result for every call, even for those that did not run.
+                self.messages.push(Message::Tool {
+                    tool_call_id: call.id,
+                    content,
+                });
+            }
+            if let Some(reason) = repeated {
+                return self.answer_without_tools(reason).await;
             }
         }
-        Err(AgentError::TooManySteps)
+        self.answer_without_tools(AgentError::TooManySteps).await
+    }
+
+    /// Gives the model one last turn to answer, and fails for this reason if it does not.
+    async fn answer_without_tools(&mut self, reason: AgentError) -> Result<String, AgentError> {
+        // Part of the last result, because some models accept no system message at this point.
+        if let Some(Message::Tool { content, .. }) = self.messages.last_mut() {
+            content.push_str(LAST_TURN);
+        }
+        match self.ask_model(ToolChoice::None).await? {
+            Reply::Answer(answer) => Ok(self.conclude(answer)),
+            Reply::ToolCalls { .. } => Err(reason),
+        }
+    }
+
+    async fn ask_model(&mut self, tool_choice: ToolChoice) -> Result<Reply, ChatError> {
+        chat::complete(
+            &self.config,
+            &self.messages,
+            self.tools.definitions(),
+            tool_choice,
+            self.timeout,
+            &mut self.trace,
+        )
+        .await
+    }
+
+    fn conclude(&mut self, answer: String) -> String {
+        self.messages.push(Message::Assistant {
+            content: Some(answer.clone()),
+            tool_calls: Vec::new(),
+        });
+        answer
     }
 
     /// Runs one call if the user approves it, and returns what to tell the model.

@@ -10,7 +10,7 @@ An AI agent written in Rust. It sends a prompt to an LLM, lets the model call to
 - Tools come from MCP servers, through the official `rmcp` SDK. Only local servers are supported for now. Keep everything outside `connect` in `src/mcp.rs` independent of how a server is reached, so that remote servers can be added there.
 - The user approves every tool call. Do not add a way around this without asking me.
 - Model-generated Python runs only in a sandbox, never directly on the host. It needs a timeout, an output size limit, and no network by default. Ask me which sandbox to use before implementing it.
-- The agent loop has a maximum number of iterations and stops when the model repeats the same tool call with the same arguments.
+- The agent loop has a maximum number of iterations and stops calling tools when the model repeats the same tool call with the same arguments. In both cases the model gets one last turn without tools to give its best answer.
 
 ## Roadmap
 
