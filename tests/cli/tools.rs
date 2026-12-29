@@ -269,24 +269,24 @@ fn asks_for_a_best_answer_when_the_model_repeats_a_call() {
 
 #[test]
 fn asks_for_a_best_answer_after_too_many_steps() {
-    let mut replies: Vec<_> = (0..10)
+    let mut replies: Vec<_> = (0..30)
         .map(|a| calls(&[("demo__add", json!({"a": a, "b": 0}))]))
         .collect();
     replies.push(answer());
     let server = MockServer::replying_in_turn(replies);
     let directory = directory_with_demo_server("many_steps_then_answers");
 
-    let output = converse(&directory, &server, &"y\n".repeat(10));
+    let output = converse(&directory, &server, &"y\n".repeat(30));
 
     assert_eq!(stdout(&output), "A routing protocol.\n");
-    for _ in 0..10 {
+    for _ in 0..30 {
         server.request();
     }
     let last_turn = server.request().body;
     assert_eq!(last_turn["tool_choice"], "none");
     let result = last_turn["messages"].as_array().unwrap().last().unwrap();
     let result = result["content"].as_str().unwrap();
-    assert!(result.starts_with("9"), "{result}");
+    assert!(result.starts_with("29"), "{result}");
     assert!(result.contains("Answer now"), "{result}");
 }
 
@@ -357,7 +357,7 @@ fn stops_when_the_model_repeats_a_call_and_still_does_not_answer() {
 
 #[test]
 fn stops_after_too_many_steps() {
-    let replies = (0..20)
+    let replies = (0..40)
         .map(|a| calls(&[("demo__add", json!({"a": a, "b": 0}))]))
         .collect();
     let server = MockServer::replying_in_turn(replies);
@@ -365,10 +365,10 @@ fn stops_after_too_many_steps() {
     let output = converse(
         &directory_with_demo_server("too_many_steps"),
         &server,
-        &"y\n".repeat(20),
+        &"y\n".repeat(40),
     );
 
-    assert_fails_with(&output, "no answer after 10 steps");
+    assert_fails_with(&output, "no answer after 30 steps");
 }
 
 #[test]

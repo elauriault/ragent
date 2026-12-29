@@ -13,7 +13,7 @@ use crate::trace::Trace;
 
 const SYSTEM_PROMPT: &str = include_str!("../prompts/system.md");
 const TOOLS_PROMPT: &str = include_str!("../prompts/tools.md");
-const MAX_STEPS: usize = 10;
+const MAX_STEPS: usize = 30;
 const REPEATED: &str = "Not run: you already made this exact call. Its result is above.";
 const SKIPPED: &str = "Not run.";
 const LAST_TURN: &str = "\n\nYou cannot use tools again until the user's next message. \

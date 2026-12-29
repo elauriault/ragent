@@ -28,7 +28,7 @@ const LOG_FILE: &str = "mcp.log";
 // Generous, because launchers such as npx may download the server first.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(60);
 const CALL_TIMEOUT: Duration = Duration::from_secs(120);
-/// A conversation of ten steps should still fit in a context of 128,000 tokens.
+/// Keeps one very long page from crowding out the rest of the conversation.
 const MAX_RESULT_CHARS: usize = 50_000;
 const MAX_TOOL_NAME_CHARS: usize = 64;
 
