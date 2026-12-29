@@ -2,16 +2,17 @@
 name = "ragent"
 version = "0.1.0"
 edition = "2024"
+default-run = "ragent"
 
 [dependencies]
 anyhow = "1.0.105"
 reqwest = { version = "0.13.5", features = ["json"] }
-rmcp = { version = "3.17.1", default-features = false, features = ["client", "transport-child-process", "base64"] }
+rmcp = { version = "3.17.1", default-features = false, features = ["client", "server", "transport-child-process", "transport-io", "base64"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 thiserror = "2.0.27"
-tokio = { version = "1.55.1", features = ["macros", "rt", "time"] }
+tokio = { version = "1.55.1", features = ["io-util", "macros", "process", "rt", "time"] }
 
 [dev-dependencies]
-rmcp = { version = "3.17.1", default-features = false, features = ["server", "macros", "transport-io"] }
+rmcp = { version = "3.17.1", default-features = false, features = ["macros"] }
 schemars = "1"

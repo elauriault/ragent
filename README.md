@@ -79,6 +79,32 @@ To search DuckDuckGo alone, without Docker, use this server in `mcp.json` instea
 }
 ```
 
+### Running Python
+
+The `python_sandbox` program in this repo is an MCP server that runs the model's Python programs in Docker. Every run gets a new container without network access, which can only write temporary files and is stopped after 60 seconds. It also limits memory, processes and output. Build the image, which holds Python and some common libraries, and the server:
+
+```
+docker build -t ragent-python:1 sandbox
+cargo build --release
+```
+
+Then add the server to `mcp.json`, with the full path:
+
+```json
+"python": {
+  "command": "/path/to/ragent/target/release/python_sandbox"
+}
+```
+
+Containers share the kernel of your machine, so this is weaker than a virtual machine.
+
+`cargo test` uses a stand-in for Docker. After changing the sandbox, also check it with real containers, which takes about a minute:
+
+```
+cargo build
+python3 sandbox/test_sandbox.py
+```
+
 ### Seeing what the model sees
 
 Add `-v` to follow the exchange with the model: its reasoning, the tools it calls and what they return.
