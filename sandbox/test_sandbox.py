@@ -1,7 +1,9 @@
 """Runs programs through the real server and Docker, to check that the sandbox holds."""
 
 import json
+import os
 import subprocess
+import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -65,6 +67,24 @@ for path in ('/a', '/usr/a', '/dev/shm/../a'):
         pass
 """
         self.assertEqual(run_python(code), "65534\n")
+
+    def test_can_read_but_not_change_the_given_folder(self):
+        code = """
+import os, pandas
+print(os.listdir())
+print(pandas.read_excel('sales.xlsx')['amount'].sum())
+open('new', 'w')
+"""
+        make = "import pandas, sys; pandas.DataFrame({'amount': [2, 3]}).to_excel('/tmp/a.xlsx'); print(open('/tmp/a.xlsx', 'rb').read().hex())"
+        workbook = bytes.fromhex(run_python(make))
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder, "sales.xlsx")
+            path.write_bytes(workbook)
+            path.chmod(0o600)
+            output = run_python(code, folder)
+            self.assertEqual(os.listdir(folder), ["sales.xlsx"])
+        self.assertTrue(output.startswith("['sales.xlsx']\n5\n"), output)
+        self.assertIn("Read-only file system", output)
 
     def test_keeps_nothing_between_runs(self):
         run_python("open('/tmp/kept', 'w')")

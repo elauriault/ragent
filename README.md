@@ -96,6 +96,8 @@ Then add the server to `mcp.json`, with the full path:
 }
 ```
 
+To let the programs read files, make a folder for them and add it as `"args": ["/path/to/folder"]`. They can read everything in it but change nothing. Do not use a folder that holds secrets, such as this repo with its `.env`, because what a program prints goes to the model.
+
 Containers share the kernel of your machine, so this is weaker than a virtual machine.
 
 `cargo test` uses a stand-in for Docker. After changing the sandbox, also check it with real containers, which takes about a minute:

@@ -1,5 +1,6 @@
 use std::io;
-use std::path::PathBuf;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
 use std::process::{self, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -10,6 +11,7 @@ use tokio::process::{Child, Command};
 use tokio::time;
 
 const IMAGE: &str = "ragent-python:1";
+const NOBODY: &str = "65534:65534";
 const TIME_LIMIT: Duration = Duration::from_secs(60);
 /// How much longer to wait for the container to stop by itself. Together with the time limit,
 /// this must stay below the time that ragent waits for a tool.
@@ -30,9 +32,30 @@ pub enum SandboxError {
     NotStarted(String),
 }
 
+/// A folder that programs can read but not change.
+pub struct Folder {
+    path: PathBuf,
+    owner: String,
+}
+
+impl Folder {
+    pub fn open(path: &Path) -> io::Result<Self> {
+        let path = path.canonicalize()?;
+        let metadata = path.metadata()?;
+        if !metadata.is_dir() {
+            return Err(io::ErrorKind::NotADirectory.into());
+        }
+        Ok(Self {
+            path,
+            owner: format!("{}:{}", metadata.uid(), metadata.gid()),
+        })
+    }
+}
+
 /// Runs each program in a new container, which is removed afterwards.
 pub struct Sandbox {
     docker: PathBuf,
+    folder: Option<Folder>,
     time_limit: Duration,
     grace: Duration,
 }
@@ -43,20 +66,27 @@ enum End {
 }
 
 impl Sandbox {
-    pub fn new() -> Self {
+    pub fn new(folder: Option<Folder>) -> Self {
         Self {
             docker: "docker".into(),
+            folder,
             time_limit: TIME_LIMIT,
             grace: GRACE,
         }
     }
 
     pub fn description(&self) -> String {
+        let files = match self.folder {
+            Some(_) => {
+                " The user's files are in /files, which is the current directory and read-only."
+            }
+            None => "",
+        };
         format!(
             "Run a Python program and return what it prints. Every run starts afresh, without \
              network access, and may take {} seconds. Besides the standard library, it has \
              pandas, openpyxl, pypdf, python-docx, python-pptx, pillow and sympy. It can write \
-             temporary files in /tmp.",
+             temporary files in /tmp.{files}",
             self.time_limit.as_secs()
         )
     }
@@ -120,7 +150,8 @@ impl Sandbox {
             "exec timeout --kill-after=1 {} python -u - 2>&1",
             self.time_limit.as_secs()
         );
-        Command::new(&self.docker)
+        let mut command = Command::new(&self.docker);
+        command
             .args(["run", "--rm", "--interactive", "--name", name])
             .args(["--pull", "never", "--log-driver", "none"])
             .args([
@@ -133,12 +164,24 @@ impl Sandbox {
             .args(["--memory", "512m", "--memory-swap", "512m"])
             .args(["--cpus", "1", "--pids-limit", "64"])
             .args(["--cap-drop", "ALL", "--security-opt", "no-new-privileges"])
-            .args(["--user", "65534:65534"])
+            .kill_on_drop(true);
+        match &self.folder {
+            Some(folder) => {
+                let source = folder.path.display();
+                let mount = format!("type=bind,source={source},target=/files,readonly");
+                command.args(["--mount", &mount, "--workdir", "/files"]);
+                // Others may not be allowed to read the files.
+                command.args(["--user", &folder.owner]);
+            }
+            None => {
+                command.args(["--user", NOBODY]);
+            }
+        }
+        command
             .args([IMAGE, "sh", "-c", &limited])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .kill_on_drop(true)
             .spawn()
     }
 
@@ -188,14 +231,13 @@ async fn complaint(container: &mut Child) -> io::Result<String> {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
-
     use super::*;
 
     /// A sandbox whose programs are shell scripts, run by a stand-in for Docker.
     fn sandbox() -> Sandbox {
         Sandbox {
             docker: concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake_docker.sh").into(),
+            folder: None,
             time_limit: Duration::from_secs(1),
             grace: Duration::ZERO,
         }
@@ -273,6 +315,40 @@ mod tests {
             error.to_string(),
             "the sandbox did not start: no such image"
         );
+    }
+
+    #[tokio::test]
+    async fn shows_the_program_one_folder_that_it_cannot_change() {
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("prompts");
+        let sandbox = Sandbox {
+            folder: Some(Folder::open(&folder).unwrap()),
+            ..sandbox()
+        };
+
+        let arguments = sandbox.run("echo $DOCKER_ARGS").await.unwrap();
+
+        let mount = format!(
+            "--mount type=bind,source={},target=/files,readonly --workdir /files",
+            folder.display()
+        );
+        assert!(arguments.contains(&mount), "{arguments}");
+        assert!(sandbox.description().contains("/files"));
+    }
+
+    #[tokio::test]
+    async fn shows_the_program_no_folder_unless_told_to() {
+        let arguments = sandbox().run("echo $DOCKER_ARGS").await.unwrap();
+
+        assert!(!arguments.contains("--mount"), "{arguments}");
+        assert!(!sandbox().description().contains("/files"));
+    }
+
+    #[test]
+    fn refuses_something_that_is_not_a_folder() {
+        let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+
+        assert!(Folder::open(&file).is_err());
+        assert!(Folder::open(Path::new("/no/such/folder")).is_err());
     }
 
     #[tokio::test]

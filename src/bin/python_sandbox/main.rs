@@ -2,6 +2,10 @@
 
 mod sandbox;
 
+use std::env;
+use std::path::PathBuf;
+
+use anyhow::{Context, ensure};
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, ListToolsResult,
     PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool,
@@ -11,7 +15,7 @@ use rmcp::transport::stdio;
 use rmcp::{ErrorData, RoleServer, ServerHandler, ServiceExt};
 use serde_json::{Map, Value, json};
 
-use sandbox::Sandbox;
+use sandbox::{Folder, Sandbox};
 
 const TOOL: &str = "run_python";
 
@@ -66,8 +70,22 @@ fn input_schema() -> Map<String, Value> {
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> anyhow::Result<()> {
+    let mut arguments = env::args_os().skip(1);
+    let folder = match arguments.next() {
+        Some(path) => {
+            let path = PathBuf::from(path);
+            let folder = Folder::open(&path)
+                .with_context(|| format!("cannot use the folder {}", path.display()))?;
+            Some(folder)
+        }
+        None => None,
+    };
+    ensure!(
+        arguments.next().is_none(),
+        "usage: python_sandbox [folder that programs can read]"
+    );
     let server = SandboxServer {
-        sandbox: Sandbox::new(),
+        sandbox: Sandbox::new(folder),
     };
     server.serve(stdio()).await?.waiting().await?;
     Ok(())
