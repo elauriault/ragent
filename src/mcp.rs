@@ -28,7 +28,8 @@ const LOG_FILE: &str = "mcp.log";
 // Generous, because launchers such as npx may download the server first.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(60);
 const CALL_TIMEOUT: Duration = Duration::from_secs(120);
-const MAX_RESULT_CHARS: usize = 20_000;
+/// A conversation of ten steps should still fit in a context of 128,000 tokens.
+const MAX_RESULT_CHARS: usize = 50_000;
 const MAX_TOOL_NAME_CHARS: usize = 64;
 
 type Cause = Box<dyn StdError + Send + Sync>;
@@ -332,6 +333,15 @@ mod tests {
             .await;
 
         assert_eq!(result, "Error: the call failed: no reply after 0.1 seconds");
+    }
+
+    #[test]
+    fn keeps_a_long_article_whole() {
+        let article = "é".repeat(45_000);
+
+        let described = describe(CallToolResult::success(vec![ContentBlock::text(&article)]));
+
+        assert_eq!(described, article);
     }
 
     #[test]
