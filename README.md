@@ -39,6 +39,8 @@ cp mcp.example.json mcp.json
 cargo run -- "Use your tool to add 1234 and 5678"
 ```
 
+If a tool returns PNG, JPEG, GIF or WebP images, the model sees them, provided that it supports images.
+
 What the servers log goes to `mcp.log`, which is replaced on each start.
 
 You are asked before every call, and only `y` or `yes` runs it. The servers themselves start without asking and run with your permissions, so only list servers you trust. `mcp.json` is ignored by Git because it can hold secrets.
@@ -115,7 +117,7 @@ Add `-v` to follow the exchange with the model: its reasoning, the tools it call
 cargo run -- -v "What is BGP?"
 ```
 
-Long results are shortened. Use `-vv` to see every request and reply in full, as JSON. The headings show how the context grows, in messages and tokens.
+Long results are shortened. Use `-vv` to see every request and reply in full, as JSON. Images are shown as their type and size. The headings show how the context grows, in messages and tokens.
 
 Both use colours in a terminal. Set `NO_COLOR=1` to turn them off.
 

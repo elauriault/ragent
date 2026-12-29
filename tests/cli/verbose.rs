@@ -151,3 +151,25 @@ fn shows_how_many_tokens_the_context_takes() {
 
     assert!(stderr(&output).contains("context 1760 tokens, reply 65 tokens"));
 }
+
+#[test]
+fn describes_an_image_instead_of_showing_its_data() {
+    for flag in ["-v", "-vv"] {
+        let call = json!({"choices": [{"message": {
+            "content": null,
+            "tool_calls": [{"id": "call-0", "type": "function", "function": {
+                "name": "demo__show_picture", "arguments": "{\"number\": 1}"
+            }}]
+        }}]});
+        let replies = vec![("200 OK", call.to_string()), ("200 OK", ANSWER.to_string())];
+        let server = MockServer::replying_in_turn(replies);
+        let directory = directory_with_demo_server(&format!("describes_image{flag}"));
+
+        let output = converse_with(&[flag, "What is BGP?"], &directory, &server, "y\n");
+
+        let stderr = stderr(&output);
+        assert!(stderr.contains("Picture 1"), "{stderr}");
+        assert!(stderr.contains("image/png, 0.1 kB"), "{stderr}");
+        assert!(!stderr.contains("iVBOR"), "{stderr}");
+    }
+}

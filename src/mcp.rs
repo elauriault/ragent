@@ -21,7 +21,7 @@ use thiserror::Error;
 use tokio::process::Command;
 use tokio::time;
 
-use crate::chat::{FunctionDefinition, ToolDefinition};
+use crate::chat::{FunctionDefinition, Image, ToolDefinition, ToolResult};
 
 const CONFIG_FILE: &str = "mcp.json";
 const LOG_FILE: &str = "mcp.log";
@@ -30,6 +30,9 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(60);
 const CALL_TIMEOUT: Duration = Duration::from_secs(120);
 /// Keeps one very long page from crowding out the rest of the conversation.
 const MAX_RESULT_CHARS: usize = 50_000;
+/// Larger images take so long to upload and read that a proxy may give up.
+const MAX_IMAGE_CHARS: usize = 5_000_000;
+const IMAGE_TYPES: [&str; 4] = ["image/png", "image/jpeg", "image/gif", "image/webp"];
 const MAX_TOOL_NAME_CHARS: usize = 64;
 
 type Cause = Box<dyn StdError + Send + Sync>;
@@ -142,7 +145,7 @@ impl ToolBox {
 
     /// Calls a tool and describes the outcome for the model, including any failure,
     /// so that the model can react to it.
-    pub async fn call(&self, name: &str, arguments: Map<String, Value>) -> String {
+    pub async fn call(&self, name: &str, arguments: Map<String, Value>) -> ToolResult {
         self.call_within(CALL_TIMEOUT, name, arguments).await
     }
 
@@ -151,17 +154,17 @@ impl ToolBox {
         timeout: Duration,
         name: &str,
         arguments: Map<String, Value>,
-    ) -> String {
+    ) -> ToolResult {
         let Some((connection, tool)) = self.routes.get(name).and_then(|route| {
             let connection = self.connections.get(route.connection)?;
             Some((connection, route.tool.clone()))
         }) else {
-            return format!("Error: there is no tool named {name}.");
+            return format!("Error: there is no tool named {name}.").into();
         };
         let request = CallToolRequestParams::new(tool).with_arguments(arguments);
         match within(timeout, connection.call_tool(request)).await {
             Ok(result) => describe(result),
-            Err(error) => format!("Error: the call failed: {error}"),
+            Err(error) => format!("Error: the call failed: {error}").into(),
         }
     }
 
@@ -262,16 +265,29 @@ fn define(name: String, tool: Tool) -> ToolDefinition {
     .into()
 }
 
-fn describe(result: CallToolResult) -> String {
-    let mut text = result
-        .content
-        .iter()
-        .map(|block| match block {
-            ContentBlock::Text(text) => text.text.as_str(),
-            _ => "[content that is not text was left out]",
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
+fn describe(result: CallToolResult) -> ToolResult {
+    let mut texts = Vec::new();
+    let mut images = Vec::new();
+    for block in result.content {
+        match block {
+            ContentBlock::Text(text) => texts.push(text.text),
+            ContentBlock::Image(image) if !IMAGE_TYPES.contains(&image.mime_type.as_str()) => {
+                texts.push(format!(
+                    "[an image of type {} was left out]",
+                    image.mime_type
+                ));
+            }
+            ContentBlock::Image(image) if image.data.len() > MAX_IMAGE_CHARS => {
+                texts.push("[an image was left out, because it is too large]".to_string());
+            }
+            ContentBlock::Image(image) => images.push(Image {
+                media_type: image.mime_type,
+                data: image.data,
+            }),
+            _ => texts.push("[content that is not text or an image was left out]".to_string()),
+        }
+    }
+    let mut text = texts.join("\n");
     if let (true, Some(structured)) = (text.is_empty(), &result.structured_content) {
         text = structured.to_string();
     }
@@ -285,7 +301,7 @@ fn describe(result: CallToolResult) -> String {
     if result.is_error == Some(true) {
         text.insert_str(0, "The tool reported an error: ");
     }
-    text
+    ToolResult { text, images }
 }
 
 #[cfg(test)]
@@ -294,6 +310,7 @@ mod tests {
     use rmcp::model::{CallToolResponse, ListToolsResult, PaginatedRequestParams, ServerConfig};
     use rmcp::service::RequestContext;
     use rmcp::{ErrorData, RoleServer, ServerHandler, ServiceExt};
+    use serde_json::json;
 
     use super::*;
 
@@ -335,7 +352,10 @@ mod tests {
             .call_within(Duration::from_millis(100), "stuck__wait", Map::new())
             .await;
 
-        assert_eq!(result, "Error: the call failed: no reply after 0.1 seconds");
+        assert_eq!(
+            result.text,
+            "Error: the call failed: no reply after 0.1 seconds"
+        );
     }
 
     #[test]
@@ -344,14 +364,14 @@ mod tests {
 
         let described = describe(CallToolResult::success(vec![ContentBlock::text(&article)]));
 
-        assert_eq!(described, article);
+        assert_eq!(described.text, article);
     }
 
     #[test]
     fn cuts_off_a_very_long_result() {
         let text = "é".repeat(MAX_RESULT_CHARS + 1);
 
-        let described = describe(CallToolResult::success(vec![ContentBlock::text(text)]));
+        let described = describe(CallToolResult::success(vec![ContentBlock::text(text)])).text;
 
         assert_eq!(described.matches('é').count(), MAX_RESULT_CHARS);
         assert!(described.ends_with("cut off]"));
@@ -359,12 +379,32 @@ mod tests {
     }
 
     #[test]
-    fn mentions_content_that_is_not_text() {
-        let image = ContentBlock::image("aGk=", "image/png");
+    fn mentions_content_that_is_not_text_or_an_image() {
+        let sound: ContentBlock = serde_json::from_value(
+            json!({"type": "audio", "data": "aGk=", "mimeType": "audio/wav"}),
+        )
+        .unwrap();
 
-        let described = describe(CallToolResult::success(vec![image]));
+        let described = describe(CallToolResult::success(vec![sound]));
 
-        assert!(described.contains("not text"));
+        assert!(described.text.contains("not text"));
+    }
+
+    #[test]
+    fn passes_on_only_images_that_the_model_can_take() {
+        let large = "A".repeat(MAX_IMAGE_CHARS + 1);
+        let blocks = vec![
+            ContentBlock::image("aGk=", "image/png"),
+            ContentBlock::image("aGk=", "image/svg+xml"),
+            ContentBlock::image(large, "image/jpeg"),
+        ];
+
+        let described = describe(CallToolResult::success(blocks));
+
+        assert_eq!(described.images.len(), 1);
+        assert_eq!(described.images[0].media_type, "image/png");
+        assert!(described.text.contains("image/svg+xml was left out"));
+        assert!(described.text.contains("too large"));
     }
 
     #[test]

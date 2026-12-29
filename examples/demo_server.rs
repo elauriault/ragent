@@ -1,10 +1,15 @@
 //! A harmless MCP server for trying out tool calls. It reports each call on standard error.
 
 use rmcp::handler::server::wrapper::Parameters;
+use rmcp::model::{CallToolResult, ContentBlock};
 use rmcp::{ServerHandler, ServiceExt, tool, tool_handler, tool_router, transport::stdio};
 use serde::Deserialize;
 
 struct DemoServer;
+
+/// A PNG image of one red pixel.
+const RED_PIXEL: &str =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC";
 
 #[derive(Deserialize, schemars::JsonSchema)]
 struct Numbers {
@@ -16,6 +21,11 @@ struct Numbers {
 struct Setting {
     /// The name of the environment variable
     name: String,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+struct Picture {
+    number: u32,
 }
 
 #[tool_router]
@@ -33,6 +43,15 @@ impl DemoServer {
     ) -> Result<String, String> {
         eprintln!("demo_server: running read_setting");
         std::env::var(&setting.name).map_err(|_| format!("{} is not set", setting.name))
+    }
+
+    #[tool(description = "Show one of the demo server's pictures")]
+    async fn show_picture(&self, Parameters(picture): Parameters<Picture>) -> CallToolResult {
+        eprintln!("demo_server: running show_picture");
+        CallToolResult::success(vec![
+            ContentBlock::text(format!("Picture {}", picture.number)),
+            ContentBlock::image(RED_PIXEL, "image/png"),
+        ])
     }
 }
 

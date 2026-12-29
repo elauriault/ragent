@@ -2,8 +2,8 @@ use std::time::Duration;
 
 use reqwest::header::CONTENT_TYPE;
 use reqwest::{Client, StatusCode};
-use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use serde::{Deserialize, Serialize, Serializer};
+use serde_json::{Map, Value, json};
 use thiserror::Error;
 
 use crate::config::Config;
@@ -57,8 +57,48 @@ pub enum Message {
     },
     Tool {
         tool_call_id: String,
-        content: String,
+        content: ToolResult,
     },
+}
+
+/// What a tool returned.
+#[derive(Default)]
+pub struct ToolResult {
+    pub text: String,
+    pub images: Vec<Image>,
+}
+
+pub struct Image {
+    pub media_type: String,
+    /// In base64.
+    pub data: String,
+}
+
+impl From<String> for ToolResult {
+    fn from(text: String) -> Self {
+        Self {
+            text,
+            images: Vec::new(),
+        }
+    }
+}
+
+impl Serialize for ToolResult {
+    /// Stays plain text without images, which every server accepts.
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if self.images.is_empty() {
+            return self.text.serialize(serializer);
+        }
+        let mut parts = Vec::new();
+        if !self.text.is_empty() {
+            parts.push(json!({"type": "text", "text": self.text}));
+        }
+        for image in &self.images {
+            let url = format!("data:{};base64,{}", image.media_type, image.data);
+            parts.push(json!({"type": "image_url", "image_url": {"url": url}}));
+        }
+        parts.serialize(serializer)
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]

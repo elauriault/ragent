@@ -14,7 +14,7 @@ pub enum Verbosity {
     Quiet,
     /// What is new in each request and reply, written to be read.
     Conversation,
-    /// Every request and reply in full, as JSON.
+    /// Every request and reply in full, as JSON, except for the data of images.
     Raw,
 }
 
@@ -46,7 +46,8 @@ impl Trace {
         }
         self.requests += 1;
         self.sent_at = Instant::now();
-        let body = json!(body);
+        let mut body = json!(body);
+        summarize_images(&mut body);
         let messages = body["messages"].as_array().map_or(&[][..], Vec::as_slice);
         let total = messages.len();
         let new = messages.get(self.messages_shown..).unwrap_or_default();
@@ -131,11 +132,44 @@ impl Entry {
     }
 }
 
+/// Replaces the data of each image, which would fill many screens, by its type and size.
+fn summarize_images(body: &mut Value) {
+    let messages = body["messages"].as_array_mut().into_iter().flatten();
+    for part in messages
+        .filter_map(|message| message.get_mut("content")?.as_array_mut())
+        .flatten()
+    {
+        let Some(url) = part.pointer_mut("/image_url/url") else {
+            continue;
+        };
+        let summary = url.as_str().and_then(|url| {
+            let (media_type, data) = url.strip_prefix("data:")?.split_once(";base64,")?;
+            let kilobytes = data.len() as f32 * 0.75 / 1000.0;
+            Some(format!("[{media_type}, {kilobytes:.1} kB]"))
+        });
+        if let Some(summary) = summary {
+            *url = summary.into();
+        }
+    }
+}
+
+/// The text of a message, with a summary in place of each image.
+fn text_of(content: &Value) -> String {
+    match content.as_array() {
+        Some(parts) => parts
+            .iter()
+            .filter_map(|part| part["text"].as_str().or(part["image_url"]["url"].as_str()))
+            .collect::<Vec<_>>()
+            .join(" "),
+        None => content.as_str().unwrap_or_default().to_string(),
+    }
+}
+
 /// Leaves out the model's own messages, which were shown as replies.
 fn tell_request(body: &Value, messages: &[Value], new: &[Value]) -> Vec<Entry> {
     let mut entries = Vec::new();
     for message in new {
-        let content = message["content"].as_str().unwrap_or_default();
+        let content = &text_of(&message["content"]);
         match message["role"].as_str() {
             Some("system") => {
                 let summary = format!("{} characters (-vv shows them)", content.chars().count());

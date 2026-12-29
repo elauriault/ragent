@@ -5,7 +5,7 @@ use std::time::Duration;
 use serde_json::{Map, Value};
 use thiserror::Error;
 
-use crate::chat::{self, ChatError, FunctionCall, Message, Reply, ToolChoice};
+use crate::chat::{self, ChatError, FunctionCall, Message, Reply, ToolChoice, ToolResult};
 use crate::clock;
 use crate::config::Config;
 use crate::mcp::ToolBox;
@@ -121,7 +121,7 @@ impl<A: Approver> Agent<A> {
             let mut repeated = None;
             for call in calls {
                 let content = if repeated.is_some() {
-                    SKIPPED.to_string()
+                    SKIPPED.to_string().into()
                 } else {
                     match self
                         .run(&call.function, comment.as_deref(), &mut made)
@@ -129,7 +129,7 @@ impl<A: Approver> Agent<A> {
                     {
                         Err(error @ AgentError::RepeatedCall(_)) => {
                             repeated = Some(error);
-                            REPEATED.to_string()
+                            REPEATED.to_string().into()
                         }
                         result => result?,
                     }
@@ -151,7 +151,7 @@ impl<A: Approver> Agent<A> {
     async fn answer_without_tools(&mut self, reason: AgentError) -> Result<String, AgentError> {
         // Part of the last result, because some models accept no system message at this point.
         if let Some(Message::Tool { content, .. }) = self.messages.last_mut() {
-            content.push_str(LAST_TURN);
+            content.text.push_str(LAST_TURN);
         }
         match self.ask_model(ToolChoice::None).await? {
             Reply::Answer(answer) => Ok(self.conclude(answer)),
@@ -224,7 +224,7 @@ impl<A: Approver> Agent<A> {
         call: &FunctionCall,
         comment: Option<&str>,
         made: &mut HashSet<(String, String)>,
-    ) -> Result<String, AgentError> {
+    ) -> Result<ToolResult, AgentError> {
         let arguments = parse_arguments(&call.arguments);
         // Compare parsed arguments, so that a change in spacing is still a repeat.
         let key = match &arguments {
@@ -236,10 +236,12 @@ impl<A: Approver> Agent<A> {
         }
 
         if !self.tools.contains(&call.name) {
-            return Ok(format!("Error: there is no tool named {}.", call.name));
+            return Ok(format!("Error: there is no tool named {}.", call.name).into());
         }
         let Some(arguments) = arguments else {
-            return Ok("Error: the arguments are not a JSON object.".to_string());
+            return Ok("Error: the arguments are not a JSON object."
+                .to_string()
+                .into());
         };
         let proposed = ProposedCall {
             tool: &call.name,
@@ -252,7 +254,7 @@ impl<A: Approver> Agent<A> {
             .await
             .map_err(AgentError::Approval)?
         {
-            return Ok(DECLINED.to_string());
+            return Ok(DECLINED.to_string().into());
         }
         Ok(self.tools.call(&call.name, arguments).await)
     }

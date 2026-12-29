@@ -101,6 +101,44 @@ fn runs_an_approved_call_and_sends_the_result_to_the_model() {
     );
 }
 
+fn picture(number: u32) -> (&'static str, Value) {
+    ("demo__show_picture", json!({ "number": number }))
+}
+
+#[test]
+fn shows_the_model_an_image_from_a_tool() {
+    let server = MockServer::replying_in_turn(vec![calls(&[picture(1)]), answer()]);
+
+    converse(&directory_with_demo_server("image"), &server, "y\n");
+
+    server.request();
+    let content = &server.request().body["messages"][3]["content"];
+    assert_eq!(content[0], json!({"type": "text", "text": "Picture 1"}));
+    assert_eq!(content[1]["type"], "image_url");
+    let url = content[1]["image_url"]["url"].as_str().unwrap();
+    assert!(url.starts_with("data:image/png;base64,iVBOR"), "{url}");
+}
+
+#[test]
+fn asks_for_a_best_answer_after_an_image() {
+    let mut replies: Vec<_> = (0..30).map(|n| calls(&[picture(n)])).collect();
+    replies.push(answer());
+    let server = MockServer::replying_in_turn(replies);
+    let directory = directory_with_demo_server("image_last_turn");
+
+    converse(&directory, &server, &"y\n".repeat(30));
+
+    for _ in 0..30 {
+        server.request();
+    }
+    let last_turn = server.request().body;
+    let result = &last_turn["messages"].as_array().unwrap().last().unwrap()["content"];
+    let text = result[0]["text"].as_str().unwrap();
+    assert!(text.starts_with("Picture 29"), "{text}");
+    assert!(text.contains("Answer now"), "{text}");
+    assert_eq!(result[1]["type"], "image_url");
+}
+
 #[test]
 fn reminds_the_model_of_its_reasoning_until_it_has_answered() {
     let mut replies = Vec::new();
