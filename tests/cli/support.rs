@@ -14,6 +14,9 @@ pub const TOOLS_PROMPT: &str = include_str!("../../prompts/tools.md");
 pub const ANSWER: &str =
     r#"{"choices":[{"message":{"role":"assistant","content":"A routing protocol."}}]}"#;
 
+/// A reply whose connection closes before all of it has arrived.
+pub const CUT_OFF: &str = "data: {";
+
 pub fn ragent(args: &[&str], env: &[(&str, &str)]) -> Output {
     ragent_in(Path::new(env!("CARGO_TARGET_TMPDIR")), args, env)
 }
@@ -148,7 +151,7 @@ impl MockServer {
                 let mut request_body = vec![0; content_length];
                 reader.read_exact(&mut request_body).unwrap();
 
-                let length = body.len();
+                let length = body.len() + usize::from(body == CUT_OFF);
                 let content_type = if body.starts_with("data:") {
                     "text/event-stream; charset=utf-8"
                 } else {

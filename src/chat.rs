@@ -17,6 +17,8 @@ const MAX_ERROR_BODY_CHARS: usize = 500;
 pub enum ChatError {
     #[error("the request to the model failed")]
     Http(#[from] reqwest::Error),
+    #[error("the reply was cut off")]
+    CutOff(#[source] reqwest::Error),
     #[error("the server replied {status}: {body}")]
     Status { status: StatusCode, body: String },
     #[error("the reply is not a valid chat completion")]
@@ -25,6 +27,15 @@ pub enum ChatError {
     Stream(#[from] StreamError),
     #[error("the reply contains no answer")]
     NoAnswer,
+}
+
+impl ChatError {
+    fn is_cut_off(&self) -> bool {
+        matches!(
+            self,
+            Self::CutOff(_) | Self::Stream(StreamError::Interrupted)
+        )
+    }
 }
 
 #[derive(Serialize)]
@@ -148,7 +159,25 @@ pub enum Reply {
 }
 
 /// Sends the whole conversation to the model, because the API keeps no state.
+/// Asks once more if the reply is cut off, which a proxy in between may do.
 pub async fn complete(
+    config: &Config,
+    messages: &[Message],
+    tools: &[ToolDefinition],
+    tool_choice: ToolChoice,
+    timeout: Duration,
+    trace: &mut Trace,
+) -> Result<Reply, ChatError> {
+    match attempt(config, messages, tools, tool_choice, timeout, trace).await {
+        Err(error) if error.is_cut_off() => {
+            trace.retry();
+            attempt(config, messages, tools, tool_choice, timeout, trace).await
+        }
+        result => result,
+    }
+}
+
+async fn attempt(
     config: &Config,
     messages: &[Message],
     tools: &[ToolDefinition],
@@ -184,7 +213,13 @@ pub async fn complete(
         .headers()
         .get(CONTENT_TYPE)
         .is_some_and(|kind| kind.as_bytes().starts_with(b"text/event-stream"));
-    let mut body = response.text().await?;
+    let mut body = response.text().await.map_err(|error| {
+        if error.is_timeout() {
+            ChatError::Http(error)
+        } else {
+            ChatError::CutOff(error)
+        }
+    })?;
     if streamed && status.is_success() {
         match stream::assemble(&body) {
             Ok(reply) => body = reply.to_string(),

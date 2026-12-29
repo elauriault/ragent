@@ -120,11 +120,41 @@ fn reports_a_stream_that_stops_or_fails_halfway() {
         ),
         ("data: {", "not a valid chat completion"),
     ] {
-        let body = format!("{start}\n\n{rest}\n\n");
-        let server = MockServer::replying_exactly(vec![("200 OK", body)]);
+        let reply = ("200 OK", format!("{start}\n\n{rest}\n\n"));
+        let server = MockServer::replying_exactly(vec![reply.clone(), reply]);
 
         assert_fails_with(&ask(&server), expected);
     }
+}
+
+#[test]
+fn asks_once_more_when_a_reply_is_cut_off() {
+    let unfinished = r#"data: {"choices":[{"delta":{"content":"A rou"}}]}"#;
+    for broken in [CUT_OFF, unfinished] {
+        let replies = [broken, ANSWER].map(|body| ("200 OK", body.to_string()));
+        let server = MockServer::replying_exactly(replies.to_vec());
+
+        let output = ask(&server);
+
+        assert_eq!(stdout(&output), "A routing protocol.\n");
+        assert_eq!(server.request().body, server.request().body);
+    }
+}
+
+#[test]
+fn gives_up_when_the_second_reply_is_cut_off_too() {
+    let replies = [CUT_OFF, CUT_OFF, ANSWER].map(|body| ("200 OK", body.to_string()));
+    let server = MockServer::replying_exactly(replies.to_vec());
+
+    assert_fails_with(&ask(&server), "the reply was cut off");
+}
+
+#[test]
+fn does_not_ask_again_after_a_refusal() {
+    let refusal = ("503 Service Unavailable", "busy".to_string());
+    let server = MockServer::replying_in_turn(vec![refusal, ("200 OK", ANSWER.to_string())]);
+
+    assert_fails_with(&ask(&server), "503 Service Unavailable");
 }
 
 #[test]

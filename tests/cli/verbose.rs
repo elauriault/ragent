@@ -132,6 +132,17 @@ fn shows_what_arrived_of_a_broken_stream() {
 }
 
 #[test]
+fn mentions_that_it_asks_again_after_a_cut_off_reply() {
+    let replies = [CUT_OFF, ANSWER].map(|body| ("200 OK", body.to_string()));
+    let server = MockServer::replying_exactly(replies.to_vec());
+
+    let output = ask_verbosely(&["-v", "What is BGP?"], &server, "");
+
+    assert!(stderr(&output).contains("reply 1: cut off"));
+    assert!(stderr(&output).contains("asking again"));
+}
+
+#[test]
 fn shows_how_many_tokens_the_context_takes() {
     let body = r#"{"choices":[{"message":{"content":"Hi"}}],"usage":{"prompt_tokens":1760,"completion_tokens":65}}"#;
     let server = MockServer::replying("200 OK", body);
