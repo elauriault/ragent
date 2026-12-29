@@ -27,6 +27,8 @@ pub enum AgentError {
     Chat(#[from] ChatError),
     #[error("cannot ask for approval")]
     Approval(#[source] io::Error),
+    #[error("the model wrote a tool call as text twice, so it was not run")]
+    WrittenCall,
     #[error("stopped: the model repeated the same call to {0}")]
     RepeatedCall(String),
     #[error("stopped: no answer after {MAX_STEPS} steps")]
@@ -157,7 +159,36 @@ impl<A: Approver> Agent<A> {
         }
     }
 
-    async fn ask_model(&mut self, tool_choice: ToolChoice) -> Result<Reply, ChatError> {
+    /// Asks once more if the model writes a tool call as text. Such a reply is not kept,
+    /// because the model may go on to make up the result of the call.
+    async fn ask_model(&mut self, tool_choice: ToolChoice) -> Result<Reply, AgentError> {
+        let reply = self.request_reply(tool_choice).await?;
+        if !self.is_written_call(&reply) {
+            return Ok(reply);
+        }
+        self.trace.retry("tool call written as text");
+        let reply = self.request_reply(tool_choice).await?;
+        if self.is_written_call(&reply) {
+            return Err(AgentError::WrittenCall);
+        }
+        Ok(reply)
+    }
+
+    fn is_written_call(&self, reply: &Reply) -> bool {
+        let Reply::Answer(answer) = reply else {
+            return false;
+        };
+        let answer: String = answer.split_whitespace().collect();
+        self.tools.definitions().iter().any(|tool| {
+            let name = &tool.function.name;
+            answer.contains(&format!("invokename=\"{name}\""))
+                || answer.contains(&format!("<function={name}>"))
+                || answer.contains("<tool_call>")
+                    && answer.contains(&format!("\"name\":\"{name}\""))
+        })
+    }
+
+    async fn request_reply(&mut self, tool_choice: ToolChoice) -> Result<Reply, ChatError> {
         chat::complete(
             &self.config,
             &self.messages,

@@ -176,7 +176,7 @@ pub async fn complete(
 ) -> Result<Reply, ChatError> {
     match attempt(config, messages, tools, tool_choice, timeout, trace).await {
         Err(error) if error.is_cut_off() => {
-            trace.retry();
+            trace.retry("cut off");
             attempt(config, messages, tools, tool_choice, timeout, trace).await
         }
         result => result,

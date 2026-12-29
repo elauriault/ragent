@@ -290,6 +290,58 @@ fn asks_for_a_best_answer_after_too_many_steps() {
     assert!(result.contains("Answer now"), "{result}");
 }
 
+fn says(content: &str) -> (&'static str, String) {
+    let reply = json!({"choices": [{"message": {"content": content}}]});
+    ("200 OK", reply.to_string())
+}
+
+#[test]
+fn asks_again_when_the_model_writes_a_call_as_text() {
+    for (name, text) in [
+        (
+            "written_invoke",
+            "<\ninvoke name=\"demo__add\">\n<parameter name=\"a\">2</parameter>\n</invoke>\n5",
+        ),
+        (
+            "written_function",
+            "<tool_call>\n<function=demo__add>\n<parameter=a>\n2\n</parameter>",
+        ),
+        (
+            "written_json",
+            "<tool_call>\n{\"name\": \"demo__add\", \"arguments\": {\"a\": 2}}\n</tool_call>",
+        ),
+    ] {
+        let server = MockServer::replying_in_turn(vec![says(text), answer()]);
+        let directory = directory_with_demo_server(name);
+
+        let output = converse_with(&["-v", "What is BGP?"], &directory, &server, "");
+
+        assert_eq!(stdout(&output), "A routing protocol.\n", "{name}");
+        assert!(stderr(&output).contains("tool call written as text"));
+        assert_eq!(server.request().body, server.request().body);
+    }
+}
+
+#[test]
+fn fails_when_the_model_writes_a_call_as_text_twice() {
+    let text = says("<tool_call><function=demo__add></function></tool_call> The sum is 5.");
+    let server = MockServer::replying_in_turn(vec![text.clone(), text]);
+
+    let output = converse(&directory_with_demo_server("written_twice"), &server, "");
+
+    assert_fails_with(&output, "wrote a tool call as text");
+}
+
+#[test]
+fn accepts_an_answer_that_only_mentions_tools() {
+    let text = "Write <tool_call> or <function=lookup> and demo__add gets called.";
+    let server = MockServer::replying_in_turn(vec![says(text)]);
+
+    let output = converse(&directory_with_demo_server("mentions_tools"), &server, "");
+
+    assert_eq!(stdout(&output), format!("{text}\n"));
+}
+
 #[test]
 fn stops_when_the_model_repeats_a_call_and_still_does_not_answer() {
     let call = calls(&[("demo__add", json!({"a": 2, "b": 3}))]);

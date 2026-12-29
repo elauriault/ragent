@@ -94,12 +94,12 @@ impl Trace {
         self.show(style, &title, &text);
     }
 
-    pub fn retry(&self) {
+    pub fn retry(&self, problem: &str) {
         if self.verbosity == Verbosity::Quiet {
             return;
         }
         let seconds = self.sent_at.elapsed().as_secs_f32();
-        let title = format!("reply {}: cut off after {seconds:.1}s", self.requests);
+        let title = format!("reply {}: {problem} after {seconds:.1}s", self.requests);
         self.show(ERROR, &title, "asking again");
     }
 
