@@ -277,7 +277,10 @@ fn describe(result: CallToolResult) -> String {
     }
     if let Some((end, _)) = text.char_indices().nth(MAX_RESULT_CHARS) {
         text.truncate(end);
-        text.push_str("\n[the rest of the result was cut off]");
+        // Lets the model continue from there, if the tool can start partway.
+        text.push_str(&format!(
+            "\n[only the first {MAX_RESULT_CHARS} characters are shown, the rest was cut off]"
+        ));
     }
     if result.is_error == Some(true) {
         text.insert_str(0, "The tool reported an error: ");
@@ -352,6 +355,7 @@ mod tests {
 
         assert_eq!(described.matches('é').count(), MAX_RESULT_CHARS);
         assert!(described.ends_with("cut off]"));
+        assert!(described.contains("the first 50000 characters"));
     }
 
     #[test]
