@@ -102,6 +102,33 @@ fn runs_an_approved_call_and_sends_the_result_to_the_model() {
 }
 
 #[test]
+fn reminds_the_model_of_its_reasoning_until_it_has_answered() {
+    let mut replies = Vec::new();
+    for field in ["reasoning_content", "reasoning"] {
+        let (status, body) = calls(&[("demo__add", json!({"a": 2, "b": 3}))]);
+        let mut body: Value = serde_json::from_str(&body).unwrap();
+        body["choices"][0]["message"][field] = json!("I need the sum first.");
+        replies.extend([(status, body.to_string()), answer()]);
+    }
+    let server = MockServer::replying_exactly(replies);
+    let directory = directory_with_demo_server("reasoning");
+
+    converse(&directory, &server, "y\nWhich port?\ny\n");
+
+    let reasoning_sent = || -> Vec<Value> {
+        let body = server.request().body;
+        let messages = body["messages"].as_array().unwrap().iter();
+        messages
+            .filter_map(|message| message.get("reasoning_content").cloned())
+            .collect()
+    };
+    assert!(reasoning_sent().is_empty());
+    assert_eq!(reasoning_sent(), ["I need the sum first."]);
+    assert!(reasoning_sent().is_empty());
+    assert_eq!(reasoning_sent(), ["I need the sum first."]);
+}
+
+#[test]
 fn shows_the_tool_and_its_arguments_before_asking() {
     let call = calls(&[("demo__add", json!({"a": 2, "b": 3}))]);
     let server = MockServer::replying_in_turn(vec![call, answer()]);

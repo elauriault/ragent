@@ -103,12 +103,17 @@ impl<A: Approver> Agent<A> {
     async fn work(&mut self) -> Result<String, AgentError> {
         let mut made = HashSet::new();
         for _ in 0..MAX_STEPS {
-            let (comment, calls) = match self.ask_model(ToolChoice::Auto).await? {
+            let (reasoning, comment, calls) = match self.ask_model(ToolChoice::Auto).await? {
                 Reply::Answer(answer) => return Ok(self.conclude(answer)),
-                Reply::ToolCalls { comment, calls } => (comment, calls),
+                Reply::ToolCalls {
+                    reasoning,
+                    comment,
+                    calls,
+                } => (reasoning, comment, calls),
             };
             self.messages.push(Message::Assistant {
                 content: comment.clone(),
+                reasoning_content: reasoning,
                 tool_calls: calls.clone(),
             });
             let mut repeated = None;
@@ -164,9 +169,19 @@ impl<A: Approver> Agent<A> {
         .await
     }
 
+    /// Drops the reasoning that led to the answer, which would only fill the context from here on.
     fn conclude(&mut self, answer: String) -> String {
+        for message in &mut self.messages {
+            if let Message::Assistant {
+                reasoning_content, ..
+            } = message
+            {
+                *reasoning_content = None;
+            }
+        }
         self.messages.push(Message::Assistant {
             content: Some(answer.clone()),
+            reasoning_content: None,
             tool_calls: Vec::new(),
         });
         answer

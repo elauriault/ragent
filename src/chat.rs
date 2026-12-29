@@ -49,6 +49,9 @@ pub enum Message {
     },
     Assistant {
         content: Option<String>,
+        /// Not part of the original API, so only sent to a server that sent it first.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reasoning_content: Option<String>,
         #[serde(skip_serializing_if = "Vec::is_empty")]
         tool_calls: Vec<ToolCall>,
     },
@@ -147,12 +150,15 @@ struct Choice {
 #[derive(Deserialize)]
 struct ReplyMessage {
     content: Option<String>,
+    reasoning_content: Option<String>,
+    reasoning: Option<String>,
     tool_calls: Option<Vec<ToolCall>>,
 }
 
 pub enum Reply {
     Answer(String),
     ToolCalls {
+        reasoning: Option<String>,
         comment: Option<String>,
         calls: Vec<ToolCall>,
     },
@@ -250,6 +256,7 @@ async fn attempt(
         .filter(|content| !content.is_empty());
     match message.tool_calls {
         Some(calls) if !calls.is_empty() => Ok(Reply::ToolCalls {
+            reasoning: message.reasoning_content.or(message.reasoning),
             comment: content,
             calls,
         }),
