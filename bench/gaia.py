@@ -25,6 +25,10 @@ QUESTIONS = DATA / "2023" / "validation" / "metadata.level1.parquet"
 # The user agreed that these run without asking. Everything else is declined.
 APPROVED = {
     "calculator__calculate",
+    # DuckDuckGo
+    "search__search",
+    "search__fetch_content",
+    # SearXNG
     "search__searxng_web_search",
     "search__web_url_read",
 }

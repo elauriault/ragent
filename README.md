@@ -45,6 +45,19 @@ You are asked before every call, and only `y` or `yes` runs it. The servers them
 
 ### Web search
 
+To let the model search with DuckDuckGo and read web pages, add this server to `mcp.json` (it needs [uv](https://docs.astral.sh/uv/)):
+
+```json
+"search": {
+  "command": "uvx",
+  "args": ["duckduckgo-mcp-server@0.8.0"]
+}
+```
+
+DuckDuckGo blocks a machine for a while after too many searches.
+
+#### Alternative: SearXNG
+
 [searxng/](searxng/) runs [SearXNG](https://docs.searxng.org), a search engine that combines results from others, in Docker. It listens on this machine only, on port 8888. Create its secret once, then start it:
 
 ```
@@ -52,7 +65,7 @@ echo "SEARXNG_SECRET=$(openssl rand -hex 32)" > searxng/.env
 docker compose -f searxng/compose.yaml up -d
 ```
 
-It starts again with Docker until you stop it with `docker compose -f searxng/compose.yaml down`. To let the model use it, add this server to `mcp.json` (it needs Node.js):
+It starts again with Docker until you stop it with `docker compose -f searxng/compose.yaml down`. To let the model use it, use this server in `mcp.json` instead (it needs Node.js):
 
 ```json
 "search": {

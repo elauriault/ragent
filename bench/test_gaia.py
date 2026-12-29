@@ -12,6 +12,7 @@ def propose(text):
 replies = [
     propose("Tool call: calculator__calculate\\n{}\\n"),
     propose("Tool call: calculator__calculate\\n\\nTool call: files__delete\\n{}\\n"),
+    propose("Tool call: search__fetch_content\\n{}\\n"),
     propose("Tool call: search__reverse_image_search\\n{}\\n"),
 ]
 print("FINAL ANSWER:", *replies, flush=True)
@@ -63,8 +64,10 @@ class Conversation(unittest.TestCase):
     def test_approves_only_the_agreed_tools(self):
         output, _, calls, timed_out = self.converse(FAKE_RAGENT, 20)
 
-        self.assertEqual(output, "FINAL ANSWER: y n n\n")
-        self.assertEqual([call["approved"] for call in calls], [True, False, False])
+        self.assertEqual(output, "FINAL ANSWER: y n y n\n")
+        self.assertEqual(
+            [call["approved"] for call in calls], [True, False, True, False]
+        )
         self.assertFalse(timed_out)
 
     def test_stops_a_question_that_takes_too_long(self):
