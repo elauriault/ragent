@@ -5,8 +5,10 @@ use std::collections::{BTreeMap, HashMap};
 use std::error::Error as StdError;
 use std::fs::{self, File};
 use std::io;
+use std::net::IpAddr;
 use std::time::Duration;
 
+use reqwest::{Client, Url, redirect};
 use rmcp::model::{
     CallToolRequestParams, CallToolResult, ClientCapabilities, ClientConfig, ContentBlock,
     Implementation, ProtocolVersion, Tool,
@@ -14,7 +16,8 @@ use rmcp::model::{
 use rmcp::service::{
     ClientInitializeError, ClientLifecycleMode, ClientServiceExt, RoleClient, RunningService,
 };
-use rmcp::transport::{IntoTransport, TokioChildProcess};
+use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
+use rmcp::transport::{IntoTransport, StreamableHttpClientTransport, TokioChildProcess};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 use thiserror::Error;
@@ -51,6 +54,13 @@ pub enum McpError {
         #[source]
         cause: Cause,
     },
+    #[error("cannot reach MCP server {server:?} at {url}, is it running?")]
+    Unreachable {
+        server: String,
+        url: String,
+        #[source]
+        cause: Cause,
+    },
     #[error("two MCP tools are both named {0}")]
     DuplicateTool(String),
     #[error("cannot write {LOG_FILE}")]
@@ -66,17 +76,17 @@ struct ServersConfig {
 #[derive(Deserialize)]
 #[serde(
     untagged,
-    expecting = "a server needs a \"command\", with optional \"args\" and \"env\""
+    expecting = "a server needs a \"command\", with optional \"args\" and \"env\", or a \"url\""
 )]
 enum ServerConfig {
-    Local {
+    Program {
         command: String,
         #[serde(default)]
         args: Vec<String>,
         #[serde(default)]
         env: HashMap<String, String>,
     },
-    Remote {
+    Listening {
         url: String,
     },
 }
@@ -190,7 +200,7 @@ async fn connect(server: &str, config: ServerConfig, log: &File) -> Result<Conne
         cause,
     };
     match config {
-        ServerConfig::Local { command, args, env } => {
+        ServerConfig::Program { command, args, env } => {
             let mut command = Command::new(command);
             command
                 .args(args)
@@ -207,11 +217,45 @@ async fn connect(server: &str, config: ServerConfig, log: &File) -> Result<Conne
                 .await
                 .map_err(failed)
         }
-        ServerConfig::Remote { url } => Err(McpError::RemoteServer {
-            server: server.to_string(),
-            url,
-        }),
+        ServerConfig::Listening { url } => {
+            if !is_on_this_machine(&url) {
+                return Err(McpError::RemoteServer {
+                    server: server.to_string(),
+                    url,
+                });
+            }
+            let unreachable = |cause| McpError::Unreachable {
+                server: server.to_string(),
+                url: url.clone(),
+                cause,
+            };
+            let client = Client::builder()
+                // A proxy or a redirect could lead away from this machine.
+                .no_proxy()
+                .redirect(redirect::Policy::none())
+                .build()
+                .map_err(|error| unreachable(error.into()))?;
+            let transport = StreamableHttpClientTransport::with_client(
+                client,
+                StreamableHttpClientTransportConfig::with_uri(url.as_str()),
+            );
+            within(CONNECT_TIMEOUT, handshake(transport))
+                .await
+                .map_err(unreachable)
+        }
     }
+}
+
+fn is_on_this_machine(url: &str) -> bool {
+    let Ok(url) = Url::parse(url) else {
+        return false;
+    };
+    let host = url.host_str().unwrap_or_default();
+    host == "localhost"
+        || host
+            .trim_matches(['[', ']'])
+            .parse()
+            .is_ok_and(|address: IpAddr| address.is_loopback())
 }
 
 /// Opens an MCP session over any transport, with both current and older servers.
@@ -336,6 +380,27 @@ mod tests {
             _: RequestContext<RoleServer>,
         ) -> Result<CallToolResponse, ErrorData> {
             std::future::pending().await
+        }
+    }
+
+    #[test]
+    fn recognises_addresses_of_this_machine() {
+        for url in [
+            "http://localhost:8000/mcp",
+            "http://127.0.0.1:8000/mcp",
+            "http://[::1]:8000/mcp",
+        ] {
+            assert!(is_on_this_machine(url), "{url}");
+        }
+        for url in [
+            "https://example.com/mcp",
+            "http://localhost.example.com/mcp",
+            "http://localhost@example.com/mcp",
+            "http://192.168.1.10/mcp",
+            "http://0.0.0.0/mcp",
+            "not a url",
+        ] {
+            assert!(!is_on_this_machine(url), "{url}");
         }
     }
 

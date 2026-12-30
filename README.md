@@ -43,6 +43,16 @@ If a tool returns PNG, JPEG, GIF or WebP images, the model sees them. It gets at
 
 What the servers log goes to `mcp.log`, which is replaced on each start.
 
+A server can also be a program that already runs on this machine and listens for HTTP requests. Give its address instead of a command:
+
+```json
+"name": {
+  "url": "http://127.0.0.1:8000/mcp"
+}
+```
+
+`ragent` does not start or stop such a server, and its log does not go to `mcp.log`. Addresses of other machines are refused.
+
 You are asked before every call, and only `y` or `yes` runs it. The servers themselves start without asking and run with your permissions, so only list servers you trust. `mcp.json` is ignored by Git because it can hold secrets.
 
 ### Web search

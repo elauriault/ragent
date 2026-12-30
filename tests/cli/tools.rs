@@ -498,3 +498,96 @@ fn explains_what_is_wrong_with_the_server_configuration() {
     assert_fails_with(&output, "\"far\"");
     assert_fails_with(&output, "remote servers are not supported yet");
 }
+
+fn mcp_result(id: u32, result: Value) -> (&'static str, String) {
+    let reply = json!({"jsonrpc": "2.0", "id": id, "result": result});
+    ("200 OK", reply.to_string())
+}
+
+/// What an MCP server replies when a client connects and lists its tools.
+fn mcp_introduction() -> Vec<(&'static str, String)> {
+    let discovery = json!({
+        "resultType": "complete",
+        "supportedVersions": ["2026-07-28"],
+        "capabilities": {"tools": {}},
+        "cacheScope": "private",
+        "ttlMs": 0
+    });
+    let tools = json!({
+        "resultType": "complete",
+        "tools": [{"name": "add", "description": "Add", "inputSchema": {"type": "object"}}],
+        "cacheScope": "private",
+        "ttlMs": 0
+    });
+    vec![mcp_result(0, discovery), mcp_result(1, tools)]
+}
+
+#[test]
+fn uses_a_tool_of_a_server_that_listens_on_this_machine() {
+    let mut replies = mcp_introduction();
+    let content = json!([{"type": "text", "text": "5"}]);
+    replies.push(mcp_result(
+        2,
+        json!({"resultType": "complete", "content": content}),
+    ));
+    let tools = MockServer::replying_in_turn(replies);
+    let directory = directory_with_servers("http", json!({"net": {"url": tools.base_url}}));
+    let call = calls(&[("net__add", json!({"a": 2, "b": 3}))]);
+    let server = MockServer::replying_in_turn(vec![call, answer()]);
+
+    let output = converse(&directory, &server, "y\n");
+
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(tool_results(&server), ["5"]);
+    let requests = [tools.request(), tools.request(), tools.request()];
+    assert_eq!(requests[2].body["method"], "tools/call");
+    assert_eq!(
+        requests[2].body["params"]["arguments"],
+        json!({"a": 2, "b": 3})
+    );
+    // The model's key is no business of the servers.
+    assert!(requests.iter().all(|it| it.authorization.is_none()));
+}
+
+#[test]
+fn does_not_call_a_declined_tool_of_a_server_that_listens_on_this_machine() {
+    let tools = MockServer::replying_in_turn(mcp_introduction());
+    let directory =
+        directory_with_servers("http_declined", json!({"net": {"url": tools.base_url}}));
+    let call = calls(&[("net__add", json!({}))]);
+    let server = MockServer::replying_in_turn(vec![call, answer()]);
+
+    converse(&directory, &server, "n\n");
+
+    assert!(tool_results(&server)[0].contains("declined"));
+}
+
+#[test]
+fn does_not_follow_a_server_that_redirects() {
+    let elsewhere = MockServer::replying_in_turn(mcp_introduction());
+    let redirect: &'static str =
+        format!("307 Temporary Redirect\r\nlocation: {}", elsewhere.base_url).leak();
+    let tools = MockServer::replying_in_turn(vec![(redirect, "{}".to_string()); 2]);
+    let directory = directory_with_servers("redirect", json!({"net": {"url": tools.base_url}}));
+
+    let output = converse(&directory, &MockServer::replying("200 OK", ANSWER), "");
+
+    assert_fails_with(&output, "\"net\"");
+}
+
+#[test]
+fn says_when_a_server_on_this_machine_is_not_running() {
+    let port = {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap().port()
+    };
+    let url = format!("http://127.0.0.1:{port}/mcp");
+    let directory = directory_with_servers("not_running", json!({"net": {"url": url}}));
+
+    let output = converse(&directory, &MockServer::replying("200 OK", ANSWER), "");
+
+    assert_fails_with(
+        &output,
+        &format!("cannot reach MCP server \"net\" at {url}"),
+    );
+}
