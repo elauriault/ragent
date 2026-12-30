@@ -33,6 +33,7 @@ APPROVED = {
     "search__web_url_read",
     # Always our own sandbox: see prepare.
     "python__run_python",
+    "python__view_image",
 }
 SANDBOX = ROOT / "target" / "release" / "python_sandbox"
 PROMPT = "Allow? [y/N] "

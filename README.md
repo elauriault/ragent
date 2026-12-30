@@ -158,6 +158,6 @@ uv run bench/gaia.py --files
 
 Use `--questions` with the path of another `metadata.level….parquet` for another level.
 
-It approves web search, page reading, the calculator and sandboxed Python by itself, and declines every other tool. The questions, answers and logs stay in `bench/data`, which Git ignores because GAIA's terms forbid sharing them.
+It approves web search, page reading, images from the web, the calculator and sandboxed Python by itself, and declines every other tool. The questions, answers and logs stay in `bench/data`, which Git ignores because GAIA's terms forbid sharing them.
 
 Test the runner itself with `python3 bench/test_gaia.py`.

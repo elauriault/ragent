@@ -116,6 +116,16 @@ class Conversation(unittest.TestCase):
         )
         self.assertFalse(timed_out)
 
+    def test_approves_images_from_the_web(self):
+        asked = (
+            f'Tool call: python__view_image\n"url": "https://a.org/b"\n{gaia.PROMPT}'
+        )
+        program = f"import sys; print({asked!r}, file=sys.stderr, end='', flush=True); input()"
+
+        _, _, calls, _ = self.converse(program, 20)
+
+        self.assertEqual(calls, [{"tool": "python__view_image", "approved": True}])
+
     def test_stops_a_question_that_takes_too_long(self):
         *_, timed_out = self.converse("import time; time.sleep(60)", 0.5)
 
