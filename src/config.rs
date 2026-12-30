@@ -5,6 +5,7 @@ use std::io;
 
 use thiserror::Error;
 
+use crate::calibration::{self, CalibrationError};
 use crate::context::ContextLimit;
 
 const ENV_FILE: &str = ".env";
@@ -18,6 +19,8 @@ pub struct Config {
     pub api_key: Option<String>,
     /// How many images the model accepts in one request.
     pub max_images: usize,
+    /// How many tokens fit in the model's context, if the user said so.
+    pub context_size: Option<usize>,
     pub context_limit: ContextLimit,
 }
 
@@ -34,6 +37,8 @@ pub enum ConfigError {
     NotANumber(&'static str),
     #[error("{CONTEXT_SIZE} must be at least 1000 tokens")]
     TinyContext,
+    #[error(transparent)]
+    Calibration(#[from] CalibrationError),
 }
 
 impl Config {
@@ -67,12 +72,20 @@ impl Config {
         }
         let mut required = |name| optional(name).ok_or(ConfigError::Missing(name));
 
+        let base_url = required("AGENT_BASE_URL")?;
+        let model = required("AGENT_MODEL")?;
+        let context_limit = match calibration::saved(&base_url, &model)? {
+            Some(tokens) => ContextLimit::calibrated(tokens, context_size),
+            None => ContextLimit::default_for(context_size),
+        };
+
         Ok(Self {
-            base_url: required("AGENT_BASE_URL")?,
-            model: required("AGENT_MODEL")?,
+            base_url,
+            model,
             api_key,
             max_images,
-            context_limit: ContextLimit::default_for(context_size),
+            context_size,
+            context_limit,
         })
     }
 }

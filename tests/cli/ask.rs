@@ -296,7 +296,7 @@ fn ignores_blank_replies() {
     assert_eq!(
         String::from_utf8_lossy(&output.stderr),
         "note: conversations are summarized above 64000 tokens, \
-         a default that is not calibrated for test-model\n"
+         a default that is not calibrated for test-model (ragent --calibrate measures it)\n"
     );
 }
 

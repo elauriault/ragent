@@ -5,7 +5,7 @@ use crate::chat::Message;
 
 /// More than this is seldom needed, and models get less reliable long before their maximum.
 const HIGHEST_DEFAULT: usize = 100_000;
-const ASSUMED_CONTEXT_SIZE: usize = 128_000;
+pub const ASSUMED_CONTEXT_SIZE: usize = 128_000;
 /// Low for English, which has about four, so that the estimate is rather too high.
 const CHARS_PER_TOKEN: usize = 3;
 const TOKENS_PER_IMAGE: usize = 1_500;
@@ -14,12 +14,21 @@ const TOKENS_PER_IMAGE: usize = 1_500;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ContextLimit {
     tokens: usize,
+    calibrated: bool,
 }
 
 impl ContextLimit {
     pub fn default_for(context_size: Option<usize>) -> Self {
         Self {
             tokens: (context_size.unwrap_or(ASSUMED_CONTEXT_SIZE) / 2).min(HIGHEST_DEFAULT),
+            calibrated: false,
+        }
+    }
+
+    pub fn calibrated(tokens: usize, context_size: Option<usize>) -> Self {
+        Self {
+            tokens: context_size.map_or(tokens, |size| tokens.min(highest_useful(size))),
+            calibrated: true,
         }
     }
 
@@ -32,12 +41,21 @@ impl ContextLimit {
         self.tokens
     }
 
-    pub fn describe(self, model: &str) -> String {
-        format!(
-            "conversations are summarized above {} tokens, a default that is not calibrated for {model}",
-            self.tokens
-        )
+    /// What to tell the user about a limit that was not measured.
+    pub fn caveat(self, model: &str) -> Option<String> {
+        (!self.calibrated).then(|| {
+            format!(
+                "conversations are summarized above {} tokens, a default that is not calibrated \
+                 for {model} (ragent --calibrate measures it)",
+                self.tokens
+            )
+        })
     }
+}
+
+/// Leaves room for a reply and for tool results that arrive before the next check.
+pub fn highest_useful(context_size: usize) -> usize {
+    context_size / 5 * 4
 }
 
 /// The size of the first messages of a conversation as the server reported it.

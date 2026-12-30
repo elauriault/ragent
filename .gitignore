@@ -6,3 +6,4 @@ mcp.log
 /files
 /code_search/data
 __pycache__
+/calibration.json

@@ -1,4 +1,5 @@
 mod agent;
+mod calibration;
 mod chat;
 mod clock;
 mod config;
@@ -9,6 +10,7 @@ mod terminal;
 mod trace;
 
 use std::env;
+use std::ffi::OsString;
 use std::io::{self, Write};
 use std::process::ExitCode;
 use std::time::Duration;
@@ -36,10 +38,16 @@ async fn main() -> ExitCode {
 }
 
 async fn run() -> Result<()> {
-    let options = options_from_args()?;
+    let args: Vec<_> = env::args_os().skip(1).collect();
+    if args == ["--calibrate"] {
+        return calibration::run(&Config::load()?).await;
+    }
+    let options = options_from(args)?;
     let config = Config::load()?;
     let trace = Trace::new(options.verbosity);
-    trace.notice(&config.context_limit.describe(&config.model));
+    if let Some(caveat) = config.context_limit.caveat(&config.model) {
+        trace.notice(&caveat);
+    }
     let mut agent = Agent::new(
         config,
         REPLY_TIMEOUT,
@@ -70,10 +78,10 @@ struct Options {
     verbosity: Verbosity,
 }
 
-fn options_from_args() -> Result<Options> {
+fn options_from(args: Vec<OsString>) -> Result<Options> {
     let mut verbose = 0;
     let mut questions = Vec::new();
-    for arg in env::args_os().skip(1) {
+    for arg in args {
         match arg.to_string_lossy().as_ref() {
             "-v" | "--verbose" => verbose += 1,
             "-vv" => verbose += 2,
@@ -90,7 +98,7 @@ fn options_from_args() -> Result<Options> {
             question,
             verbosity,
         }),
-        _ => bail!("usage: ragent [-v | -vv] \"<question>\""),
+        _ => bail!("usage: ragent [-v | -vv] \"<question>\"\n       ragent --calibrate"),
     }
 }
 

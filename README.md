@@ -167,6 +167,16 @@ Tell `ragent` how much fits in the model's context with `AGENT_CONTEXT_SIZE` in 
 - between your messages, above 80% of the limit
 - while it works on an answer, only above the limit itself, and never between a tool call and its result
 
+That limit is a guess. To measure what suits your model, run:
+
+```
+cargo run --release -- --calibrate
+```
+
+It asks the model 20 questions about facts hidden in a long text, starting at 16,000 tokens. It doubles the size until the model gets more than one in ten wrong, or until 80% of `AGENT_CONTEXT_SIZE`. It first says how many tokens this takes at most, and asks before it starts. The new limit is 90% of the last size that went well. It is saved in `calibration.json` in the current directory, for this model on this server, and used from then on. Delete the file to return to the default.
+
+Finding facts in a text is easier than real work, so take the result as the most that makes sense.
+
 Details that the summary leaves out are lost to the model. It may then repeat a tool call whose result is gone. Use `-v` to see the summary.
 
 ### Seeing what the model sees

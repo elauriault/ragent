@@ -121,12 +121,29 @@ impl MockServer {
     }
 
     pub fn replying_exactly(replies: Vec<(&'static str, String)>) -> Self {
+        let count = replies.len();
+        let mut replies = replies.into_iter();
+        Self::serving(count, move |_| replies.next().unwrap())
+    }
+
+    /// Works out each reply from the body of the request, for as long as requests come.
+    pub fn computing(reply: impl Fn(&Value) -> (&'static str, String) + Send + 'static) -> Self {
+        Self::serving(usize::MAX, move |request| {
+            let (status, body) = reply(request);
+            (status, stream(&body).unwrap_or(body))
+        })
+    }
+
+    fn serving(
+        count: usize,
+        mut reply: impl FnMut(&Value) -> (&'static str, String) + Send + 'static,
+    ) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
         let (sender, requests) = mpsc::channel();
 
         thread::spawn(move || {
-            for (status, body) in replies {
+            for _ in 0..count {
                 let (stream, _) = listener.accept().unwrap();
                 let mut reader = BufReader::new(stream);
 
@@ -150,6 +167,8 @@ impl MockServer {
 
                 let mut request_body = vec![0; content_length];
                 reader.read_exact(&mut request_body).unwrap();
+                let request_body = serde_json::from_slice(&request_body).unwrap();
+                let (status, body) = reply(&request_body);
 
                 let length = body.len() + usize::from(body == CUT_OFF);
                 let content_type = if body.starts_with("data:") {
@@ -167,7 +186,7 @@ impl MockServer {
                     .send(RecordedRequest {
                         request_line: request_line.trim_end().to_string(),
                         authorization,
-                        body: serde_json::from_slice(&request_body).unwrap(),
+                        body: request_body,
                     })
                     .unwrap();
             }

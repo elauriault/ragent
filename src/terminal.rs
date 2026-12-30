@@ -11,10 +11,14 @@ impl Approver for Terminal {
     /// Only an explicit yes counts: a blank line or the end of the input declines.
     async fn approve(&self, call: &ProposedCall<'_>) -> io::Result<bool> {
         eprintln!("\n{}", present(call));
-        eprint!("Allow? [y/N] ");
-        let reply = read_line().await?.unwrap_or_default();
-        Ok(matches!(reply.trim().to_lowercase().as_str(), "y" | "yes"))
+        confirm("Allow?").await
     }
+}
+
+pub async fn confirm(question: &str) -> io::Result<bool> {
+    eprint!("{question} [y/N] ");
+    let reply = read_line().await?.unwrap_or_default();
+    Ok(matches!(reply.trim().to_lowercase().as_str(), "y" | "yes"))
 }
 
 /// Reads the next line that is not blank, or `None` at the end of the input.
