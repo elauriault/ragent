@@ -5,9 +5,12 @@ use std::io;
 
 use thiserror::Error;
 
+use crate::context::ContextLimit;
+
 const ENV_FILE: &str = ".env";
 const MAX_IMAGES: &str = "AGENT_MAX_IMAGES";
 const DEFAULT_MAX_IMAGES: usize = 8;
+const CONTEXT_SIZE: &str = "AGENT_CONTEXT_SIZE";
 
 pub struct Config {
     pub base_url: String,
@@ -15,6 +18,7 @@ pub struct Config {
     pub api_key: Option<String>,
     /// How many images the model accepts in one request.
     pub max_images: usize,
+    pub context_limit: ContextLimit,
 }
 
 #[derive(Debug, Error)]
@@ -28,6 +32,8 @@ pub enum ConfigError {
     MalformedLine(usize),
     #[error("{0} is not a whole number")]
     NotANumber(&'static str),
+    #[error("{CONTEXT_SIZE} must be at least 1000 tokens")]
+    TinyContext,
 }
 
 impl Config {
@@ -48,6 +54,17 @@ impl Config {
                 .map_err(|_| ConfigError::NotANumber(MAX_IMAGES))?,
             None => DEFAULT_MAX_IMAGES,
         };
+        let context_size = match optional(CONTEXT_SIZE) {
+            Some(number) => Some(
+                number
+                    .parse()
+                    .map_err(|_| ConfigError::NotANumber(CONTEXT_SIZE))?,
+            ),
+            None => None,
+        };
+        if context_size.is_some_and(|size: usize| size < 1000) {
+            return Err(ConfigError::TinyContext);
+        }
         let mut required = |name| optional(name).ok_or(ConfigError::Missing(name));
 
         Ok(Self {
@@ -55,6 +72,7 @@ impl Config {
             model: required("AGENT_MODEL")?,
             api_key,
             max_images,
+            context_limit: ContextLimit::default_for(context_size),
         })
     }
 }

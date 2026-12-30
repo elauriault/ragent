@@ -158,6 +158,17 @@ python3 code_search/test_code_index.py
 uv run code_search/test_server.py
 ```
 
+### Long conversations
+
+Models tend to overlook what is in the middle of a long context, well before they reach their maximum. So when a conversation gets long, the model writes a summary that replaces its earlier part. The instructions, everything you said and the latest steps stay word for word. The instructions for the summary are in [prompts/summary.md](prompts/summary.md).
+
+Tell `ragent` how much fits in the model's context with `AGENT_CONTEXT_SIZE` in `.env`, because servers do not report it. The limit is half of that, and 100,000 tokens at most. Without the setting it is 64,000. `ragent` summarizes:
+
+- between your messages, above 80% of the limit
+- while it works on an answer, only above the limit itself, and never between a tool call and its result
+
+Details that the summary leaves out are lost to the model. It may then repeat a tool call whose result is gone. Use `-v` to see the summary.
+
 ### Seeing what the model sees
 
 Add `-v` to follow the exchange with the model: its reasoning, the tools it calls and what they return.

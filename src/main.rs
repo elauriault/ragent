@@ -2,6 +2,7 @@ mod agent;
 mod chat;
 mod clock;
 mod config;
+mod context;
 mod mcp;
 mod stream;
 mod terminal;
@@ -37,12 +38,14 @@ async fn main() -> ExitCode {
 async fn run() -> Result<()> {
     let options = options_from_args()?;
     let config = Config::load()?;
+    let trace = Trace::new(options.verbosity);
+    trace.notice(&config.context_limit.describe(&config.model));
     let mut agent = Agent::new(
         config,
         REPLY_TIMEOUT,
         ToolBox::open().await?,
         Terminal,
-        Trace::new(options.verbosity),
+        trace,
     );
     let result = converse(&mut agent, options.question).await;
     agent.close().await;

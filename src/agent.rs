@@ -8,11 +8,13 @@ use thiserror::Error;
 use crate::chat::{self, ChatError, FunctionCall, Message, Reply, ToolChoice, ToolResult};
 use crate::clock;
 use crate::config::Config;
+use crate::context::{self, Measured};
 use crate::mcp::ToolBox;
 use crate::trace::Trace;
 
 const SYSTEM_PROMPT: &str = include_str!("../prompts/system.md");
 const TOOLS_PROMPT: &str = include_str!("../prompts/tools.md");
+const SUMMARY_PROMPT: &str = include_str!("../prompts/summary.md");
 const MAX_STEPS: usize = 30;
 const REPEATED: &str = "Not run: you already made this exact call. Its result is above.";
 const SKIPPED: &str = "Not run.";
@@ -57,7 +59,18 @@ pub struct Agent<A> {
     tools: ToolBox,
     approver: A,
     messages: Vec<Message>,
+    /// What the user said in the part of the conversation that is now a summary.
+    earlier_requests: Vec<String>,
+    measured: Measured,
+    /// Below this size, another summary would not help. See `summarize_above`.
+    no_summary_below: usize,
     trace: Trace,
+}
+
+/// The conversation as it was before a message, kept once a summary has replaced it.
+struct Checkpoint {
+    messages: Vec<Message>,
+    earlier_requests: Vec<String>,
 }
 
 impl<A: Approver> Agent<A> {
@@ -85,6 +98,9 @@ impl<A: Approver> Agent<A> {
             messages: vec![Message::System {
                 content: instructions,
             }],
+            earlier_requests: Vec::new(),
+            measured: Measured::default(),
+            no_summary_below: 0,
             trace,
         }
     }
@@ -92,11 +108,21 @@ impl<A: Approver> Agent<A> {
     /// Sends a message and works until the model answers. If that fails, the
     /// message and the steps that followed it are dropped from the conversation.
     pub async fn say(&mut self, message: String) -> Result<String, AgentError> {
+        let limit = self.config.context_limit.between_runs();
+        self.summarize_above(limit, &mut CallsMade::new(), None)
+            .await;
         let start = self.messages.len();
+        let measured = self.measured;
+        let mut checkpoint = None;
         self.messages.push(Message::User { content: message });
-        let result = self.work().await;
+        let result = self.work(start, &mut checkpoint).await;
         if result.is_err() {
+            if let Some(before) = checkpoint {
+                self.messages = before.messages;
+                self.earlier_requests = before.earlier_requests;
+            }
             self.messages.truncate(start);
+            self.measured = measured;
             self.trace.truncate(start);
         }
         result
@@ -106,9 +132,18 @@ impl<A: Approver> Agent<A> {
         self.tools.close().await;
     }
 
-    async fn work(&mut self) -> Result<String, AgentError> {
+    async fn work(
+        &mut self,
+        start: usize,
+        checkpoint: &mut Option<Checkpoint>,
+    ) -> Result<String, AgentError> {
+        let limit = self.config.context_limit.during_a_run();
         let mut made = CallsMade::new();
-        for _ in 0..MAX_STEPS {
+        for step in 0..MAX_STEPS {
+            if step > 0 {
+                self.summarize_above(limit, &mut made, Some((start, checkpoint)))
+                    .await;
+            }
             let (reasoning, comment, calls) = match self.ask_model(ToolChoice::Auto).await? {
                 Reply::Answer(answer) => return Ok(self.conclude(answer)),
                 Reply::ToolCalls {
@@ -150,6 +185,95 @@ impl<A: Approver> Agent<A> {
             }
         }
         self.answer_without_tools(AgentError::TooManySteps).await
+    }
+
+    /// Replaces the earlier part of a conversation above this size by a summary. If that
+    /// fails, the conversation stays as it is, because a long context may still work.
+    async fn summarize_above(
+        &mut self,
+        limit: usize,
+        made: &mut CallsMade,
+        run: Option<(usize, &mut Option<Checkpoint>)>,
+    ) {
+        let size = self.measured.size(&self.messages);
+        if size <= limit.max(self.no_summary_below) {
+            return;
+        }
+        let Some(kept_from) = context::start_of_kept_part(&self.messages, limit / 4) else {
+            return;
+        };
+        self.trace.notice(&format!(
+            "the conversation takes about {size} tokens, so its earlier part is being summarized"
+        ));
+        match self.ask_for_summary().await {
+            Ok(Reply::Answer(summary)) => {
+                self.trace.summary(&summary);
+                if let Some((start, checkpoint)) = run {
+                    checkpoint.get_or_insert_with(|| Checkpoint {
+                        messages: self.messages[..start].to_vec(),
+                        earlier_requests: self.earlier_requests.clone(),
+                    });
+                }
+                self.replace_earlier_part(kept_from, &summary, made);
+            }
+            _ => self
+                .trace
+                .notice("there is no usable summary, so the conversation stays as it is"),
+        }
+        // What must be kept can itself be above the limit. Do not try again at every step.
+        self.no_summary_below = self.measured.size(&self.messages) + limit / 5;
+    }
+
+    /// Sends the conversation unchanged up to the question, so that the server can reuse
+    /// its work on it.
+    async fn ask_for_summary(&mut self) -> Result<Reply, AgentError> {
+        let (length, measured) = (self.messages.len(), self.measured);
+        // Part of the last result if there is one, for the same reason as the last turn.
+        let result_length = match self.messages.last_mut() {
+            Some(Message::Tool { content, .. }) => {
+                let length = content.text.len();
+                content.text.push_str("\n\n");
+                content.text.push_str(SUMMARY_PROMPT.trim_end());
+                Some(length)
+            }
+            _ => {
+                self.messages.push(Message::User {
+                    content: SUMMARY_PROMPT.trim_end().to_string(),
+                });
+                None
+            }
+        };
+        let choice = match self.tools.definitions() {
+            [] => ToolChoice::Auto,
+            _ => ToolChoice::None,
+        };
+        let reply = self.ask_model(choice).await;
+
+        self.messages.truncate(length);
+        if let (Some(Message::Tool { content, .. }), Some(length)) =
+            (self.messages.last_mut(), result_length)
+        {
+            content.text.truncate(length);
+        }
+        self.measured = measured;
+        self.trace.truncate(length);
+        reply
+    }
+
+    fn replace_earlier_part(&mut self, kept_from: usize, summary: &str, made: &mut CallsMade) {
+        let removed = context::replace_earlier_part(
+            &mut self.messages,
+            kept_from,
+            summary,
+            &mut self.earlier_requests,
+        );
+        // The model can no longer see the other results, so it may make those calls again.
+        made.retain(|_, result| *result >= kept_from);
+        for result in made.values_mut() {
+            *result -= removed;
+        }
+        self.measured = Measured::default();
+        self.trace.truncate(self.messages.len());
     }
 
     /// Keeps the latest images, as many as the model accepts in one request.
@@ -224,7 +348,7 @@ impl<A: Approver> Agent<A> {
     }
 
     async fn request_reply(&mut self, tool_choice: ToolChoice) -> Result<Reply, ChatError> {
-        chat::complete(
+        let completion = chat::complete(
             &self.config,
             &self.messages,
             self.tools.definitions(),
@@ -232,17 +356,22 @@ impl<A: Approver> Agent<A> {
             self.timeout,
             &mut self.trace,
         )
-        .await
+        .await?;
+        if let Some(tokens) = completion.context_tokens {
+            self.measured = Measured::new(tokens, self.messages.len());
+        }
+        Ok(completion.reply)
     }
 
     /// Drops the reasoning that led to the answer, which would only fill the context from here on.
     fn conclude(&mut self, answer: String) -> String {
-        for message in &mut self.messages {
+        for (position, message) in self.messages.iter_mut().enumerate() {
             if let Message::Assistant {
                 reasoning_content, ..
             } = message
+                && let Some(reasoning) = reasoning_content.take()
             {
-                *reasoning_content = None;
+                self.measured.forget(position, &reasoning);
             }
         }
         self.messages.push(Message::Assistant {

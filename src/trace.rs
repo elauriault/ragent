@@ -104,6 +104,21 @@ impl Trace {
         self.show(ERROR, &title, "asking again");
     }
 
+    /// Tells the user something they should know at any level of verbosity.
+    pub fn notice(&self, text: &str) {
+        eprintln!("note: {}", visible(text));
+    }
+
+    pub fn summary(&self, text: &str) {
+        if self.verbosity != Verbosity::Quiet {
+            self.show(
+                REPLY,
+                "summary that replaces the earlier part",
+                &visible(text),
+            );
+        }
+    }
+
     /// Notes that only this many messages are left in the conversation.
     pub fn truncate(&mut self, messages: usize) {
         self.messages_shown = self.messages_shown.min(messages);

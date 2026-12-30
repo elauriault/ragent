@@ -38,7 +38,7 @@ impl ChatError {
     }
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(tag = "role", rename_all = "lowercase")]
 pub enum Message {
     System {
@@ -62,12 +62,13 @@ pub enum Message {
 }
 
 /// What a tool returned.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct ToolResult {
     pub text: String,
     pub images: Vec<Image>,
 }
 
+#[derive(Clone)]
 pub struct Image {
     pub media_type: String,
     /// In base64.
@@ -180,6 +181,12 @@ struct StreamOptions {
 #[derive(Deserialize)]
 struct ChatReply {
     choices: Vec<Choice>,
+    usage: Option<Usage>,
+}
+
+#[derive(Deserialize)]
+struct Usage {
+    prompt_tokens: Option<usize>,
 }
 
 #[derive(Deserialize)]
@@ -204,6 +211,12 @@ pub enum Reply {
     },
 }
 
+pub struct Completion {
+    pub reply: Reply,
+    /// The size of the request in tokens, if the server reports it.
+    pub context_tokens: Option<usize>,
+}
+
 /// Sends the whole conversation to the model, because the API keeps no state.
 /// Asks once more if the reply is cut off, which a proxy in between may do.
 pub async fn complete(
@@ -213,7 +226,7 @@ pub async fn complete(
     tool_choice: ToolChoice,
     timeout: Duration,
     trace: &mut Trace,
-) -> Result<Reply, ChatError> {
+) -> Result<Completion, ChatError> {
     match attempt(config, messages, tools, tool_choice, timeout, trace).await {
         Err(error) if error.is_cut_off() => {
             trace.retry("cut off");
@@ -230,7 +243,7 @@ async fn attempt(
     tool_choice: ToolChoice,
     timeout: Duration,
     trace: &mut Trace,
-) -> Result<Reply, ChatError> {
+) -> Result<Completion, ChatError> {
     let client = Client::builder()
         .connect_timeout(CONNECT_TIMEOUT)
         .timeout(timeout)
@@ -284,6 +297,7 @@ async fn attempt(
     }
 
     let reply: ChatReply = serde_json::from_str(&body).map_err(ChatError::InvalidReply)?;
+    let context_tokens = reply.usage.and_then(|usage| usage.prompt_tokens);
     let message = reply
         .choices
         .into_iter()
@@ -294,14 +308,18 @@ async fn attempt(
         .content
         .map(|content| content.trim().to_string())
         .filter(|content| !content.is_empty());
-    match message.tool_calls {
-        Some(calls) if !calls.is_empty() => Ok(Reply::ToolCalls {
+    let reply = match message.tool_calls {
+        Some(calls) if !calls.is_empty() => Reply::ToolCalls {
             reasoning: message.reasoning_content.or(message.reasoning),
             comment: content,
             calls,
-        }),
-        _ => content.map(Reply::Answer).ok_or(ChatError::NoAnswer),
-    }
+        },
+        _ => Reply::Answer(content.ok_or(ChatError::NoAnswer)?),
+    };
+    Ok(Completion {
+        reply,
+        context_tokens,
+    })
 }
 
 #[cfg(test)]
@@ -309,6 +327,7 @@ mod tests {
     use std::net::TcpListener;
 
     use super::*;
+    use crate::context::ContextLimit;
     use crate::trace::Verbosity;
 
     #[tokio::test]
@@ -319,6 +338,7 @@ mod tests {
             model: "test-model".to_string(),
             api_key: None,
             max_images: 0,
+            context_limit: ContextLimit::default_for(None),
         };
 
         let result = complete(

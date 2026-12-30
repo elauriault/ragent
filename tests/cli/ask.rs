@@ -293,7 +293,11 @@ fn ignores_blank_replies() {
 
     assert!(output.status.success());
     assert_eq!(stdout(&output), "A routing protocol.\n");
-    assert_eq!(String::from_utf8_lossy(&output.stderr), "");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        "note: conversations are summarized above 64000 tokens, \
+         a default that is not calibrated for test-model\n"
+    );
 }
 
 #[test]
