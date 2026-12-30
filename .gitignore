@@ -5,3 +5,4 @@ mcp.log
 /bench/data
 /files
 /code_search/data
+__pycache__
