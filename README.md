@@ -14,7 +14,7 @@ The pre-commit hook then runs the format, lint and test checks on the staged fil
 
 ## Usage
 
-Copy the example settings and fill in the model server's URL, the model name and, if needed, the API key:
+Copy the example settings and fill in the model server's URL, the model name, how many tokens fit in the model's context and, if needed, the API key:
 
 ```
 cp .env.example .env
@@ -162,20 +162,20 @@ uv run code_search/test_server.py
 
 Models tend to overlook what is in the middle of a long context, well before they reach their maximum. So when a conversation gets long, the model writes a summary that replaces its earlier part. The instructions, everything you said and the latest steps stay word for word. The instructions for the summary are in [prompts/summary.md](prompts/summary.md).
 
-Tell `ragent` how much fits in the model's context with `AGENT_CONTEXT_SIZE` in `.env`, because servers do not report it. The limit is half of that, and 100,000 tokens at most. Without the setting it is 64,000. `ragent` summarizes:
+Tell `ragent` how much fits in the model's context with `AGENT_CONTEXT_SIZE` in `.env`, because not every server reports it. The limit is half of that, and 100,000 tokens at most. Without the setting it is 64,000. `ragent` summarizes:
 
 - between your messages, above 80% of the limit
 - while it works on an answer, only above the limit itself, and never between a tool call and its result
 
-That limit is a guess. To measure what suits your model, run:
+That limit is a guess, and a note at the start says so. To measure what suits your model, run:
 
 ```
 cargo run --release -- --calibrate
 ```
 
-It asks the model 20 questions about facts hidden in a long text, starting at 16,000 tokens. It doubles the size until the model gets more than one in ten wrong, or until 80% of `AGENT_CONTEXT_SIZE`. It first says how many tokens this takes at most, and asks before it starts. The new limit is 90% of the last size that went well. It is saved in `calibration.json` in the current directory, for this model on this server, and used from then on. Delete the file to return to the default.
+It asks the model 20 questions about facts hidden in a long text, starting at 16,000 tokens. It doubles the size until the model gets more than one in ten wrong, or until 80% of `AGENT_CONTEXT_SIZE`. A size that goes badly gets a second try. It first says how many tokens this takes, and asks before it starts. The new limit is 90% of the last size that went well. It is saved in `calibration.json` in the current directory, for this model on this server, and used from then on. Delete the file to return to the default.
 
-Finding facts in a text is easier than real work, so take the result as the most that makes sense.
+Finding facts in a text is easier than real work, so take the result as the most that makes sense. For a model that does well at every size, the limit becomes so high that conversations are hardly ever summarized. To lower it, change `tokens` in `calibration.json`.
 
 Details that the summary leaves out are lost to the model. It may then repeat a tool call whose result is gone. Use `-v` to see the summary.
 
@@ -195,7 +195,7 @@ The API key is never shown, but your questions and the tool results are.
 
 ### Output
 
-Answers go to standard output. Errors go to standard error. If the first question fails, the exit code is non-zero; a later failure is reported and you can try again.
+Answers go to standard output. Errors and notes go to standard error. If the first question fails, the exit code is non-zero; a later failure is reported and you can try again.
 
 ## Benchmark
 
