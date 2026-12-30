@@ -123,6 +123,41 @@ cargo build
 python3 sandbox/test_sandbox.py
 ```
 
+### Searching a source tree
+
+[code_search/](code_search/) is an MCP server, written in Python, that lets the model search a large source tree such as the Linux kernel. It has three tools: search for words, find where a name is defined, and read part of a file. It matches words, not meaning, and uses no embeddings.
+
+It needs [uv](https://docs.astral.sh/uv/) and [Universal Ctags](https://ctags.io). Index a folder first. The kernel takes about 3 minutes and 800 MB of disk space:
+
+```
+uv run code_search/server.py index /usr/src/linux-source-7.0.0
+```
+
+Then start the server and leave it running. It listens on this machine only, on port 8765, unless you add `--port`:
+
+```
+uv run code_search/server.py serve
+```
+
+Add it to `mcp.json`. `ragent` then does not start unless the server is running:
+
+```json
+"code": {
+  "url": "http://127.0.0.1:8765/mcp"
+}
+```
+
+There is one index, in `code_search/data`. Index again after the files change, or to switch to another folder, and restart the server. To keep several, put `--database` with a path before `index` and `serve`.
+
+Hidden, binary and linked files are left out, and files over 1 MB can be read but not searched. Any program on this machine can use the server without your approval, so do not index a folder that holds secrets.
+
+Test it with:
+
+```
+python3 code_search/test_code_index.py
+uv run code_search/test_server.py
+```
+
 ### Seeing what the model sees
 
 Add `-v` to follow the exchange with the model: its reasoning, the tools it calls and what they return.
