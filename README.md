@@ -102,9 +102,11 @@ To let the programs read files, make a folder for them and add it as `"args": ["
 
 A program can show the model an image, such as a chart or an enlarged part of a photo, by saving it as `/tmp/show.png`. Large images are made smaller first.
 
+The server also has the tool `view_image`, with which the model can look at an image on the web. The server itself downloads the image, up to 20 MB, and opens it in a container without network access. It refuses private addresses, such as those of your machine and home network, also when a name or a redirect leads there. It makes no use of a proxy.
+
 Containers share the kernel of your machine, so this is weaker than a virtual machine.
 
-`cargo test` uses a stand-in for Docker. After changing the sandbox, also check it with real containers, which takes about a minute:
+`cargo test` uses a stand-in for Docker. After changing the sandbox, also check it with real containers, which takes about a minute and downloads two small files:
 
 ```
 cargo build

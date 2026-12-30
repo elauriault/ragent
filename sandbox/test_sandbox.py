@@ -1,4 +1,7 @@
-"""Runs programs through the real server and Docker, to check that the sandbox holds."""
+"""Runs programs through the real server and Docker, to check that the sandbox holds.
+
+Two tests download a small file from rust-lang.org.
+"""
 
 import base64
 import json
@@ -14,11 +17,11 @@ ROOT = Path(__file__).resolve().parent.parent
 SERVER = ROOT / "target" / "debug" / "python_sandbox"
 
 
-def call_tool(code, *arguments):
-    """Starts a server, calls its tool once, and returns the content of the result."""
+def call_tool(tool, argument, *arguments):
+    """Starts a server, calls a tool once, and returns the content of the result."""
     client = {"name": "test", "version": "0"}
     start = {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": client}
-    call = {"name": "run_python", "arguments": {"code": code}}
+    call = {"name": tool, "arguments": argument}
     with subprocess.Popen(
         [SERVER, *arguments],
         stdin=subprocess.PIPE,
@@ -39,8 +42,12 @@ def call_tool(code, *arguments):
     return reply["result"]["content"]
 
 
+def run(code, *arguments):
+    return call_tool("run_python", {"code": code}, *arguments)
+
+
 def run_python(code, *arguments):
-    return call_tool(code, *arguments)[0]["text"]
+    return run(code, *arguments)[0]["text"]
 
 
 class SandboxTest(unittest.TestCase):
@@ -103,7 +110,7 @@ for name in 'ab':
     Image.new('RGB', (1, 1)).save(f'/tmp/show5{name}.png')
 print('done')
 """
-        text, *images = call_tool(code)
+        text, *images = run(code)
         self.assertIn("done\n[cannot show '/tmp/show4.png'", text["text"])
         self.assertIn("[only the first 4 images are shown, by name]", text["text"])
         self.assertIn("[3 images shown", text["text"])
@@ -123,9 +130,22 @@ print('done')
         code = (
             "from PIL import Image\nImage.new('RGB', (1, 1)).save('/tmp/show.png')\n1/0"
         )
-        text, image = call_tool(code)
+        text, image = run(code)
         self.assertIn("exit status: 1", text["text"])
         self.assertEqual(image["type"], "image")
+
+    def test_shows_an_image_from_the_web(self):
+        url = "https://www.rust-lang.org/logos/rust-logo-512x512.png"
+        text, image = call_tool("view_image", {"url": url})
+        self.assertEqual(text["text"], "[1 image shown]")
+        self.assertEqual(image["mimeType"], "image/png")
+        size = base64.b64decode(image["data"])[16:24]
+        self.assertEqual(struct.unpack(">II", size), (512, 512))
+
+    def test_says_when_a_file_from_the_web_is_not_an_image(self):
+        url = "https://www.rust-lang.org/logos/rust-logo-blk.svg"
+        (text,) = call_tool("view_image", {"url": url})
+        self.assertIn("UnidentifiedImageError", text["text"])
 
     def test_keeps_nothing_between_runs(self):
         run_python("open('/tmp/kept', 'w')")

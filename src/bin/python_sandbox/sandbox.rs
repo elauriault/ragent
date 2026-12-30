@@ -34,6 +34,8 @@ pub enum SandboxError {
     Docker(#[from] io::Error),
     #[error("the sandbox did not start: {0}")]
     NotStarted(String),
+    #[error("the image could not be opened: {0}")]
+    NotShown(String),
 }
 
 /// A folder that programs can read but not change.
@@ -113,17 +115,26 @@ impl Sandbox {
 
     /// Returns what the program printed, with a note if it did not end well, and its images.
     pub async fn run(&self, code: &str) -> Result<Output, SandboxError> {
-        static RUNS: AtomicUsize = AtomicUsize::new(0);
-        let run = RUNS.fetch_add(1, Ordering::Relaxed);
-        let name = format!("ragent-python-{}-{run}", process::id());
-
+        // The limit also holds inside, so that the container ends even if this server is gone.
+        // The images go to standard error, apart from what the program prints.
+        let script = format!(
+            "timeout --kill-after=1 {} python -u - 2>&1
+            status=$?
+            if ls /tmp/show* >/dev/null 2>&1; then
+                timeout --kill-after=1 10 python -I -c \"$0\" >&2 2>/dev/null ||
+                    echo 'problem:the images could not be read' >&2
+            fi
+            exit $status",
+            self.time_limit.as_secs()
+        );
+        let name = new_name();
         let started = Instant::now();
-        let mut container = self.start(&name)?;
+        let mut container = self.start(&name, &script, self.folder.as_ref())?;
         let mut output = Vec::new();
         let mut shown = Vec::new();
         let finished = time::timeout(
             self.time_limit + self.grace,
-            exchange(&mut container, code, &mut output, &mut shown),
+            exchange(&mut container, code.as_bytes(), &mut output, &mut shown),
         )
         .await;
         let (images, mut notes) = read_shown(&shown);
@@ -169,19 +180,48 @@ impl Sandbox {
         Ok(Output { text, images })
     }
 
-    fn start(&self, name: &str) -> io::Result<Child> {
-        // The limit also holds inside, so that the container ends even if this server is gone.
-        // The images go to standard error, apart from what the program prints.
-        let limited = format!(
-            "timeout --kill-after=1 {} python -u - 2>&1
-            status=$?
-            if ls /tmp/show* >/dev/null 2>&1; then
-                timeout --kill-after=1 10 python -I -c \"$0\" >&2 2>/dev/null ||
-                    echo 'problem:the images could not be read' >&2
-            fi
-            exit $status",
+    /// Opens an image, which may be harmful, in a container of its own.
+    pub async fn show(&self, image: &[u8]) -> Result<Image, SandboxError> {
+        let script = format!(
+            "cat > /tmp/show
+            timeout --kill-after=1 {} python -I -c \"$0\" >&2 2>/dev/null ||
+                echo 'problem:it takes too much time or memory' >&2",
             self.time_limit.as_secs()
         );
+        let name = new_name();
+        let mut container = self.start(&name, &script, None)?;
+        let mut output = Vec::new();
+        let mut shown = Vec::new();
+        let finished = time::timeout(
+            self.time_limit + self.grace,
+            exchange(&mut container, image, &mut output, &mut shown),
+        )
+        .await;
+        match finished {
+            Ok(end) => match end? {
+                End::Exited(status) if status.code() == Some(NOT_STARTED) => {
+                    let complaint = String::from_utf8_lossy(&shown).trim().to_string();
+                    return Err(SandboxError::NotStarted(complaint));
+                }
+                End::Exited(_) => {}
+                End::TooMuchOutput => self.kill(&name).await?,
+            },
+            Err(_) => {
+                self.kill(&name).await?;
+                return Err(SandboxError::NotShown("it took too long".to_string()));
+            }
+        }
+        let (images, notes) = read_shown(&shown);
+        images.into_iter().next().ok_or_else(|| {
+            let reason = match notes.is_empty() {
+                true => "nothing came back".to_string(),
+                false => notes.join(", "),
+            };
+            SandboxError::NotShown(reason)
+        })
+    }
+
+    fn start(&self, name: &str, script: &str, folder: Option<&Folder>) -> io::Result<Child> {
         let mut command = Command::new(&self.docker);
         command
             .args(["run", "--rm", "--interactive", "--name", name])
@@ -197,7 +237,7 @@ impl Sandbox {
             .args(["--cpus", "1", "--pids-limit", "64"])
             .args(["--cap-drop", "ALL", "--security-opt", "no-new-privileges"])
             .kill_on_drop(true);
-        match &self.folder {
+        match folder {
             Some(folder) => {
                 let source = folder.path.display();
                 let mount = format!("type=bind,source={source},target=/files,readonly");
@@ -210,7 +250,7 @@ impl Sandbox {
             }
         }
         command
-            .args([IMAGE, "sh", "-c", &limited, SHOW_IMAGES])
+            .args([IMAGE, "sh", "-c", script, SHOW_IMAGES])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -235,6 +275,12 @@ impl Sandbox {
     }
 }
 
+fn new_name() -> String {
+    static RUNS: AtomicUsize = AtomicUsize::new(0);
+    let run = RUNS.fetch_add(1, Ordering::Relaxed);
+    format!("ragent-python-{}-{run}", process::id())
+}
+
 /// Why the exchange with a container ended before the container did.
 #[derive(Debug, Error)]
 enum Halt {
@@ -246,7 +292,7 @@ enum Halt {
 
 async fn exchange(
     container: &mut Child,
-    code: &str,
+    input: &[u8],
     output: &mut Vec<u8>,
     shown: &mut Vec<u8>,
 ) -> io::Result<End> {
@@ -259,7 +305,7 @@ async fn exchange(
     };
     let send = async move {
         // A container that did not start takes no input, and its exit code says so.
-        let _ = stdin.write_all(code.as_bytes()).await;
+        let _ = stdin.write_all(input).await;
         drop(stdin);
         Ok(())
     };
@@ -316,11 +362,12 @@ fn read_shown(shown: &[u8]) -> (Vec<Image>, Vec<String>) {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
 
-    /// A sandbox whose programs are shell scripts, run by a stand-in for Docker.
-    fn sandbox() -> Sandbox {
+    /// A sandbox whose programs are shell scripts, run by a stand-in for Docker. An image is
+    /// also run as a script.
+    pub fn sandbox() -> Sandbox {
         Sandbox {
             docker: concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake_docker.sh").into(),
             folder: None,
@@ -470,6 +517,51 @@ mod tests {
 
         assert!(Folder::open(&file).is_err());
         assert!(Folder::open(Path::new("/no/such/folder")).is_err());
+    }
+
+    #[tokio::test]
+    async fn opens_an_image() {
+        let image = sandbox().show(b"echo image:image/png:aGk= >&2").await;
+
+        let image = image.unwrap();
+        assert_eq!(image.media_type, "image/png");
+        assert_eq!(image.data, "aGk=");
+    }
+
+    #[tokio::test]
+    async fn opens_an_image_without_network_or_the_users_files() {
+        let sandbox = Sandbox {
+            folder: Some(Folder::open(Path::new("/tmp")).unwrap()),
+            ..sandbox()
+        };
+
+        let error = sandbox.show(b"echo problem:$DOCKER_ARGS >&2").await;
+
+        let arguments = error.unwrap_err().to_string();
+        assert!(arguments.contains("--network none"), "{arguments}");
+        assert!(!arguments.contains("--mount"), "{arguments}");
+    }
+
+    #[tokio::test]
+    async fn says_why_an_image_cannot_be_opened() {
+        for (image, reason) in [
+            ("echo 'problem:not an image' >&2", "not an image"),
+            ("true", "nothing came back"),
+            ("exec sleep 30", "it took too long"),
+            ("exec yes", "nothing came back"),
+        ] {
+            let error = sandbox().show(image.as_bytes()).await.unwrap_err();
+
+            assert_eq!(
+                error.to_string(),
+                format!("the image could not be opened: {reason}")
+            );
+        }
+        let error = sandbox().show(b"echo no such image >&2; exit 125").await;
+        assert_eq!(
+            error.unwrap_err().to_string(),
+            "the sandbox did not start: no such image"
+        );
     }
 
     #[tokio::test]
